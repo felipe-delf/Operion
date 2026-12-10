@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Server, Monitor, Play, ArrowLeft, ChevronLeft, ChevronRight, X, WifiOff, AlertTriangle, RefreshCw,
-         User, Clock, Cpu, MemoryStick, Network, HardDrive, Database, HelpCircle } from 'lucide-react';
+         User, Clock, Cpu, MemoryStick, Network, HardDrive, Database, HelpCircle,
+         MonitorPlay, Briefcase, Laptop } from 'lucide-react';
 import { API as BASE_API } from '../config';
+import { usePlugins } from '../context/pluginContextStore';
 
 const API = `${BASE_API}/api`;
 
@@ -147,52 +149,6 @@ function WmiPanel({ pcData }) {
     );
   };
 
-  const renderBackupAge = () => {
-    const dias = pcData.backup_dias_atras;
-    if (dias == null) {
-      if (pcData.tipo === 'SERVIDOR') {
-        return (
-          <div style={{
-            gridColumn: '1 / -1', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6,
-            padding: '6px 9px', borderRadius: 7, background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
-            color: '#f87171', fontSize: 10, fontWeight: 600
-          }}>
-            🚨 ALERTA CRÍTICO: Sem histórico de backup no SQL Server!
-          </div>
-        );
-      }
-      return null;
-    }
-
-    let bg, border, color, text;
-    if (dias <= 1) {
-      bg = 'rgba(52,211,153,0.1)';
-      border = 'rgba(52,211,153,0.3)';
-      color = '#34d399';
-      text = `✅ Backup em dia (${dias === 0 ? 'Realizado hoje' : 'Realizado ontem'})`;
-    } else if (dias <= 3) {
-      bg = 'rgba(245,158,11,0.1)';
-      border = 'rgba(245,158,11,0.3)';
-      color = '#fbbf24';
-      text = `⚠️ Backup pendente (${dias} dias atrás)`;
-    } else {
-      bg = 'rgba(239,68,68,0.1)';
-      border = 'rgba(239,68,68,0.3)';
-      color = '#f87171';
-      text = `🚨 Backup CRÍTICO: Executado há ${dias} dias!`;
-    }
-
-    return (
-      <div style={{
-        gridColumn: '1 / -1', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6,
-        padding: '6px 9px', borderRadius: 7, background: bg, border: `1px solid ${border}`,
-        color: color, fontSize: 10, fontWeight: 600
-      }}>
-        {text}
-      </div>
-    );
-  };
-
   const renderExpressLimitWarning = () => {
     if (!isMdfLimitNear && !isLdfLarge) return null;
 
@@ -253,7 +209,6 @@ function WmiPanel({ pcData }) {
         <div style={{ gridColumn: '1 / -1' }}>
           <PcInfoChip icon={<Database size={10} />}    label="Banco de Dados"  value={formatDbSize(pcData.db_size_mb, pcData.db_mdf_size_mb, pcData.db_ldf_size_mb)}                              color="#f472b6" />
         </div>
-        <PcInfoChip icon={<Network size={10} />}     label="IP"     value={pcData.ip_local || pcData.ip}                                  color="#60a5fa" />
         <PcInfoChip icon={<Clock size={10} />}       label="Uptime" value={formatUptime(pcData.uptime_segundos) ? `↑ ${formatUptime(pcData.uptime_segundos)}` : null} color="#a78bfa" />
         {pcData.os_version && (
           <div style={{ gridColumn: '1 / -1' }}>
@@ -261,7 +216,6 @@ function WmiPanel({ pcData }) {
           </div>
         )}
         {renderDiskSpace()}
-        {renderBackupAge()}
       </div>
       {/* SQL Server badge */}
       {pcData.sql_version && (
@@ -286,15 +240,101 @@ function WmiPanel({ pcData }) {
 }
 
 // ── Componente Principal ──────────────────────────────────────────────────────
+const MESH_REMOTE_PERMISSIONS = [
+  'MESHCENTRAL_DESKTOP',
+  'MESHCENTRAL_TERMINAL',
+  'MESHCENTRAL_FILES',
+  'MESHCENTRAL_REGISTRY',
+  'MESHCENTRAL_SOFTWARE',
+  'MESHCENTRAL_CONSOLE',
+];
+
+function MeshDeviceActions({ device, hasMeshPermission }) {
+  if (!device) return null;
+  const canAccessRemote = MESH_REMOTE_PERMISSIONS.some((permission) => hasMeshPermission(permission));
+  if (!canAccessRemote) return null;
+
+  const openRemoteWindow = () => {
+    const url = `${window.location.origin}/remote/${device.id}`;
+    const win = window.open(url, `operion_remote_${device.id}`, 'width=1360,height=860,resizable=yes,scrollbars=yes');
+    if (win) {
+      try {
+        win.opener = null;
+        win.focus();
+      } catch {
+        // Ignora erro caso a janela já esteja isolada pelo navegador
+      }
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={openRemoteWindow}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+        padding: '6px 9px',
+        background: 'rgba(129,140,248,0.14)',
+        border: '1px solid rgba(129,140,248,0.35)',
+        color: 'var(--text-main)',
+        borderRadius: '8px',
+        fontSize: '12px',
+        whiteSpace: 'nowrap',
+        cursor: 'pointer',
+      }}
+    >
+      <MonitorPlay size={14} color="#818cf8" />
+      Conexões remotas
+    </button>
+  );
+}
+
+function MeshExtraCard({ device, icon: IconComponent, hasMeshPermission }) {
+  const isOnline = Boolean(device.online);
+  return (
+    <div className={`glass-panel pc-card ${isOnline ? 'pc-online' : 'pc-offline'}`}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', minWidth: 0 }}>
+          <IconComponent size={24} color={isOnline ? '#818cf8' : '#94a3b8'} style={{ flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <span style={{ fontWeight: 'bold', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {device.name}
+            </span>
+            {device.ip && (
+              <span style={{ fontSize: '11px', color: '#64748b' }}>{device.ip}</span>
+            )}
+          </div>
+        </div>
+        <span className={`status-badge status-${isOnline ? 'online' : 'offline'}`}>
+          {isOnline ? 'ONLINE' : 'OFFLINE'}
+        </span>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+        <MeshDeviceActions device={device} hasMeshPermission={hasMeshPermission} />
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 10 }}>
+        {device.os_version && <PcInfoChip icon={<Monitor size={10} />} label="Sistema" value={device.os_version} color="#94a3b8" />}
+        {device.ram_total_mb && <PcInfoChip icon={<MemoryStick size={10} />} label="RAM" value={formatRam(device.ram_total_mb)} color="#a78bfa" />}
+        {device.uptime_segundos != null && <PcInfoChip icon={<Clock size={10} />} label="Uptime" value={formatUptime(device.uptime_segundos)} color="#34d399" />}
+      </div>
+    </div>
+  );
+}
+
 export default function StoreMonitor() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { isMeshCentralEnabled, hasMeshPermission } = usePlugins();
 
   const [status, setStatus] = useState(null);
   const [lojas, setLojas] = useState([]);
   const [scripts, setScripts] = useState([]);
   const [gruposAbertos, setGruposAbertos] = useState({});
   const [pcMap, setPcMap] = useState({});
+  const [meshDevices, setMeshDevices] = useState([]);
   const [wmiScanning, setWmiScanning] = useState(false);
 
   const [executando, setExecutando] = useState(false);
@@ -313,6 +353,20 @@ export default function StoreMonitor() {
 
   const token = localStorage.getItem('token');
   const headers = { Authorization: `Bearer ${token}` };
+
+  // ── Busca dispositivos MeshCentral vinculados à loja (grupo LOJA_NUMERO) ──
+  const fetchMeshDevices = useCallback(async () => {
+    if (!isMeshCentralEnabled) {
+      setMeshDevices([]);
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/meshcentral/lojas/${id}/devices`, { headers });
+      if (!res.ok) return;
+      const data = await res.json();
+      setMeshDevices(Array.isArray(data) ? data : []);
+    } catch {}
+  }, [id, token, isMeshCentralEnabled]);
 
   // ── Busca dados WMI já salvos no banco ──
   const fetchWmiData = useCallback(async () => {
@@ -334,6 +388,14 @@ export default function StoreMonitor() {
     isScanningRef.current = true;
     setWmiScanning(true);
 
+    if (isMeshCentralEnabled) {
+      fetch(`${API}/meshcentral/sync`, { method: 'POST', headers })
+        .catch(() => {})
+        .finally(() => {
+          fetchMeshDevices();
+        });
+    }
+
     try {
       const res = await fetch(`${API}/agentes/scan/${id}`, { method: 'POST', headers });
       if (!res.ok) throw new Error('Erro ao iniciar scan');
@@ -352,6 +414,7 @@ export default function StoreMonitor() {
             setWmiScanning(false);
             fetchWmiData(); // Atualiza os cards com os novos dados
             fetchAuditStatus(); // Atualiza as flags de auditoria
+            fetchMeshDevices();
           }
         } catch {
           clearInterval(pollRef.current);
@@ -364,7 +427,7 @@ export default function StoreMonitor() {
       isScanningRef.current = false;
       setWmiScanning(false);
     }
-  }, [id, token, fetchWmiData]);
+  }, [id, token, isMeshCentralEnabled, fetchWmiData, fetchMeshDevices]);
 
   // ── Carrega dados estáticos (audit + scripts) ──
   const fetchAuditStatus = useCallback(() => {
@@ -391,7 +454,8 @@ export default function StoreMonitor() {
       .then(r => r.json()).then(setScripts).catch(console.error);
 
     fetchWmiData(); // Mostra dados do último scan salvo enquanto o novo escaneia
-  }, [id, fetchAuditStatus]);
+    fetchMeshDevices();
+  }, [id, fetchAuditStatus, fetchMeshDevices]);
 
   // ── Auto-scan: dispara ao abrir e repete a cada 30s ──
   useEffect(() => {
@@ -477,6 +541,7 @@ export default function StoreMonitor() {
     if (!loja) return;
     setStatus(null);
     setPcMap({});
+    setMeshDevices([]);
     navigate(`/loja/${loja.id}`);
   };
 
@@ -582,84 +647,54 @@ export default function StoreMonitor() {
         </div>
       )}
 
-      {/* ── Servidor ── */}
-      <h3 style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '10px' }}>Servidor</h3>
-      <div className="pc-grid" style={{ marginBottom: '2rem' }}>
-        <div className={`glass-panel pc-card ${status.servidor.status === 'online' ? 'pc-online' : 'pc-offline'}`}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-              <Server size={24} color={status.servidor.status === 'online' ? '#34d399' : '#94a3b8'} />
-              <div>
-                <span style={{ fontWeight: 'bold', display: 'block' }}>Servidor Principal</span>
-                {pcMap['SERVIDOR']?.hostname && (
-                  <span style={{ fontSize: '11px', color: '#64748b' }}>{pcMap['SERVIDOR'].hostname}</span>
-                )}
-              </div>
-            </div>
-            <span className={`status-badge status-${status.servidor.status}`}>
-              {status.servidor.status.toUpperCase()}
-            </span>
-          </div>
+      {/* ── 1. Servidor ── */}
+      {(() => {
+        const meshServidores = meshDevices.filter(d => d.tipo === 'SERVIDOR');
+        const mainMeshServer = meshServidores[0] || null;
+        const extraMeshServers = meshServidores.slice(1);
+        const meshPdvs = meshDevices.filter(d => d.tipo === 'PDV');
+        const matchedPdvIds = new Set();
+        const meshBalcoes = meshDevices.filter(d => d.tipo === 'BALCAO');
+        const meshGerencia = meshDevices.filter(d => d.tipo === 'GERENCIA');
 
-          <div className="tag-list" style={{ marginTop: '10px' }}>
-            {status.servidor.parametros?.map((p, idx) => (
-              <span key={idx} className="tag tooltip-container" style={{ background: 'rgba(52,211,153,0.2)', color: '#34d399', cursor: 'help', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                <span>✅ {typeof p === 'object' ? p.nome : p}</span>
-                <HelpCircle size={14} style={{ opacity: 0.7 }} />
-                {typeof p === 'object' && p.tooltip && <span className="tooltip-text">{p.tooltip}</span>}
-              </span>
-            ))}
-            {status.servidor.erros?.map((e, idx) => (
-              <span key={idx} className="tag tooltip-container" style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444', cursor: 'help', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                <span>❌ {typeof e === 'object' ? e.nome : e}</span>
-                <HelpCircle size={14} style={{ opacity: 0.7 }} />
-                {typeof e === 'object' && e.tooltip && <span className="tooltip-text">{e.tooltip}</span>}
-              </span>
-            ))}
-          </div>
-
-          <WmiPanel pcData={pcMap['SERVIDOR']} />
-        </div>
-      </div>
-
-      {/* ── PDVs ── */}
-      <h3 style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '10px' }}>Caixas (PDVs)</h3>
-      <div className="pc-grid">
-        {status.pdvs.map(pdv => {
-          const pcData = pcMap[`PDV_${pdv.id}`];
-          return (
-            <div key={pdv.id} className={`glass-panel pc-card ${pdv.status === 'online' ? 'pc-online' : 'pc-offline'}`}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                  <Monitor size={24} color={pdv.status === 'online' ? '#818cf8' : '#94a3b8'} />
-                  <div>
-                    <span style={{ fontWeight: 'bold', display: 'block' }}>PDV {String(pdv.id).padStart(2, '0')}</span>
-                    {pcData?.hostname && (
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>{pcData.hostname}</span>
-                    )}
+        return (
+          <>
+            <h3 style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '10px' }}>Servidor</h3>
+            <div className="pc-grid" style={{ marginBottom: '2rem' }}>
+              <div className={`glass-panel pc-card ${status.servidor.status === 'online' ? 'pc-online' : 'pc-offline'}`}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                    <Server size={24} color={status.servidor.status === 'online' ? '#34d399' : '#94a3b8'} />
+                    <div>
+                      <span style={{ fontWeight: 'bold', display: 'block' }}>
+                        {pcMap['SERVIDOR']?.hostname || mainMeshServer?.name || 'Servidor Principal'}
+                      </span>
+                      {(pcMap['SERVIDOR']?.ip_local || pcMap['SERVIDOR']?.ip || mainMeshServer?.ip) && (
+                        <span style={{ fontSize: '11px', color: '#64748b' }}>
+                          {pcMap['SERVIDOR']?.ip_local || pcMap['SERVIDOR']?.ip || mainMeshServer?.ip}
+                        </span>
+                      )}
+                    </div>
                   </div>
+                  <span className={`status-badge status-${status.servidor.status}`}>
+                    {status.servidor.status.toUpperCase()}
+                  </span>
                 </div>
-                <span className={`status-badge status-${pdv.status}`}>
-                  {pdv.status.toUpperCase()}
-                </span>
-              </div>
+                {isMeshCentralEnabled && mainMeshServer && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                    <MeshDeviceActions device={mainMeshServer} hasMeshPermission={hasMeshPermission} />
+                  </div>
+                )}
 
-              {pdv.status === 'offline' && !pcData && (
-                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '5px 0 0 0' }}>
-                  Computador inativo ou sem rede
-                </p>
-              )}
-
-              {(pdv.parametros?.length > 0 || pdv.erros?.length > 0) && (
                 <div className="tag-list" style={{ marginTop: '10px' }}>
-                  {pdv.parametros?.map((p, idx) => (
+                  {status.servidor.parametros?.map((p, idx) => (
                     <span key={idx} className="tag tooltip-container" style={{ background: 'rgba(52,211,153,0.2)', color: '#34d399', cursor: 'help', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                       <span>✅ {typeof p === 'object' ? p.nome : p}</span>
                       <HelpCircle size={14} style={{ opacity: 0.7 }} />
                       {typeof p === 'object' && p.tooltip && <span className="tooltip-text">{p.tooltip}</span>}
                     </span>
                   ))}
-                  {pdv.erros?.map((e, idx) => (
+                  {status.servidor.erros?.map((e, idx) => (
                     <span key={idx} className="tag tooltip-container" style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444', cursor: 'help', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                       <span>❌ {typeof e === 'object' ? e.nome : e}</span>
                       <HelpCircle size={14} style={{ opacity: 0.7 }} />
@@ -667,13 +702,138 @@ export default function StoreMonitor() {
                     </span>
                   ))}
                 </div>
-              )}
 
-              <WmiPanel pcData={pcData} />
+                <WmiPanel pcData={pcMap['SERVIDOR']} />
+              </div>
+
+              {isMeshCentralEnabled && extraMeshServers.map((dev) => (
+                <MeshExtraCard
+                  key={dev.id}
+                  device={dev}
+                  icon={Server}
+                  hasMeshPermission={hasMeshPermission}
+                />
+              ))}
             </div>
-          );
-        })}
-      </div>
+
+            {/* ── 2. Caixas (PDVs) ── */}
+            <h3 style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '10px' }}>Caixas (PDVs)</h3>
+            <div className="pc-grid" style={{ marginBottom: '2rem' }}>
+              {status.pdvs.map(pdv => {
+                const pcData = pcMap[`PDV_${pdv.id}`];
+                const matchingMeshPdvs = meshPdvs.filter(d => Number(d.caixa_id) === Number(pdv.id));
+                const meshPdv = matchingMeshPdvs.find(d => d.online) || matchingMeshPdvs[0];
+                matchingMeshPdvs.forEach(d => matchedPdvIds.add(d.id));
+                const pdvIp = pcData?.ip_local || pcData?.ip || meshPdv?.ip;
+
+                return (
+                  <div key={pdv.id} className={`glass-panel pc-card ${pdv.status === 'online' ? 'pc-online' : 'pc-offline'}`}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                        <Monitor size={24} color={pdv.status === 'online' ? '#818cf8' : '#94a3b8'} />
+                        <div>
+                          <span style={{ fontWeight: 'bold', display: 'block' }}>
+                            {pcData?.hostname || meshPdv?.name || `PDV ${String(pdv.id).padStart(2, '0')}`}
+                          </span>
+                          {pdvIp && (
+                            <span style={{ fontSize: '11px', color: '#64748b' }}>
+                              {pdvIp}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <span className={`status-badge status-${pdv.status}`}>
+                        {pdv.status.toUpperCase()}
+                      </span>
+                    </div>
+                    {isMeshCentralEnabled && meshPdv && (
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                        <MeshDeviceActions device={meshPdv} hasMeshPermission={hasMeshPermission} />
+                      </div>
+                    )}
+
+                    {pdv.status === 'offline' && !pcData && (
+                      <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '5px 0 0 0' }}>
+                        Computador inativo ou sem rede
+                      </p>
+                    )}
+
+                    {(pdv.parametros?.length > 0 || pdv.erros?.length > 0) && (
+                      <div className="tag-list" style={{ marginTop: '10px' }}>
+                        {pdv.parametros?.map((p, idx) => (
+                          <span key={idx} className="tag tooltip-container" style={{ background: 'rgba(52,211,153,0.2)', color: '#34d399', cursor: 'help', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                            <span>✅ {typeof p === 'object' ? p.nome : p}</span>
+                            <HelpCircle size={14} style={{ opacity: 0.7 }} />
+                            {typeof p === 'object' && p.tooltip && <span className="tooltip-text">{p.tooltip}</span>}
+                          </span>
+                        ))}
+                        {pdv.erros?.map((e, idx) => (
+                          <span key={idx} className="tag tooltip-container" style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444', cursor: 'help', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                            <span>❌ {typeof e === 'object' ? e.nome : e}</span>
+                            <HelpCircle size={14} style={{ opacity: 0.7 }} />
+                            {typeof e === 'object' && e.tooltip && <span className="tooltip-text">{e.tooltip}</span>}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <WmiPanel pcData={pcData} />
+                  </div>
+                );
+              })}
+
+              {isMeshCentralEnabled && meshPdvs
+                .filter(d => !matchedPdvIds.has(d.id))
+                .map((dev) => (
+                  <MeshExtraCard
+                    key={dev.id}
+                    device={dev}
+                    icon={Monitor}
+                    hasMeshPermission={hasMeshPermission}
+                  />
+                ))}
+            </div>
+
+            {/* ── 3. Balcões ── */}
+            <h3 style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '10px' }}>Balcões</h3>
+            {meshBalcoes.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginBottom: '2rem' }}>
+                Nenhum equipamento classificado em Balcões para esta loja.
+              </p>
+            ) : (
+              <div className="pc-grid" style={{ marginBottom: '2rem' }}>
+                {meshBalcoes.map((dev) => (
+                  <MeshExtraCard
+                    key={dev.id}
+                    device={dev}
+                    icon={Laptop}
+                    hasMeshPermission={hasMeshPermission}
+                  />
+                ))}
+              </div>
+            )}
+
+            {/* ── 4. Gerência ── */}
+            <h3 style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '10px' }}>Gerência</h3>
+            {meshGerencia.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginBottom: '2rem' }}>
+                Nenhum equipamento classificado em Gerência para esta loja.
+              </p>
+            ) : (
+              <div className="pc-grid" style={{ marginBottom: '2rem' }}>
+                {meshGerencia.map((dev) => (
+                  <MeshExtraCard
+                    key={dev.id}
+                    device={dev}
+                    icon={Briefcase}
+                    hasMeshPermission={hasMeshPermission}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {/* ── MODAL DE EXECUÇÃO ── */}
       {modalAberto && (

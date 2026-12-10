@@ -376,9 +376,8 @@ def scan_pc(ip: str, tipo: str, caixa_id: int | None = None) -> dict:
         # ── 3. IP local via sessão SQL ativa ───────────────────────────────
         ip_local = _query_ip_local(cursor)
 
-        # ── 3.1. Espaço em Disco e Backup ─────────────────────────────────
+        # ── 3.1. Espaço em Disco ───────────────────────────────────────────
         disco_total_gb, disco_livre_gb = _query_disk_space(cursor)
-        backup_dias_atras = _query_backup_age(cursor)
 
         # ── 4. Tamanho do Banco de Dados ───────────────────────────────────
         db_size_mb = None
@@ -422,7 +421,7 @@ def scan_pc(ip: str, tipo: str, caixa_id: int | None = None) -> dict:
             "db_ldf_size_mb": db_ldf_size_mb,
             "disco_total_gb": disco_total_gb,
             "disco_livre_gb": disco_livre_gb,
-            "backup_dias_atras": backup_dias_atras,
+            "backup_dias_atras": None,
             "os_version":     os_version,
             "uptime_segundos": uptime_seg,
             "sql_version": sql_version,

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from typing import List
 from app.core.database import get_db
 from app.models.user import UserModel
@@ -7,6 +8,11 @@ from app.models.user_group import UserGroupModel
 from app.models.script import ScriptModel
 from app.schemas.user_schema import UserCreate, UserResponse, UserUpdate, UserGroupCreate, UserGroupResponse
 from app.core.security import get_password_hash, get_current_user
+from app.services.meshcentral import (
+    MeshCentralConfigError,
+    is_meshcentral_plugin_enabled,
+    provision_meshcentral_user,
+)
 from pydantic import BaseModel
 
 class PermissionsUpdate(BaseModel):
@@ -20,6 +26,41 @@ def check_gerenciar_equipe(current_user: dict):
             status_code=403,
             detail="Acesso negado. Você não tem permissão para gerenciar a equipe."
         )
+
+
+def _sync_meshcentral_users_for_group(group_id: int, db: Session) -> None:
+    if not is_meshcentral_plugin_enabled(db):
+        return
+
+    affected_group_ids = {group_id}
+    while True:
+        children = (
+            db.query(UserGroupModel.id)
+            .filter(UserGroupModel.parent_id.in_(affected_group_ids))
+            .all()
+        )
+        new_ids = {row[0] for row in children} - affected_group_ids
+        if not new_ids:
+            break
+        affected_group_ids.update(new_ids)
+
+    users = (
+        db.query(UserModel)
+        .filter(
+            UserModel.grupo_id.in_(affected_group_ids),
+            (UserModel.meshcentral_username.isnot(None)) | (UserModel.ativo.is_(True)),
+        )
+        .all()
+    )
+    for user in users:
+        try:
+            provision_meshcentral_user(db, user)
+        except MeshCentralConfigError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Grupo atualizado, mas não foi possível sincronizar o usuário {user.email} no MeshCentral: {exc}",
+            ) from exc
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  USER GROUPS (DYNAMICAL PERMISSIONS)
@@ -96,6 +137,7 @@ def editar_grupo(grupo_id: int, req: UserGroupCreate, db: Session = Depends(get_
     grupo.parent_id = req.parent_id
     db.commit()
     db.refresh(grupo)
+    _sync_meshcentral_users_for_group(grupo.id, db)
     return grupo
 
 @router.delete("/grupos/{grupo_id}", tags=["Admin - Grupos"])
@@ -140,12 +182,13 @@ def listar_usuarios(db: Session = Depends(get_db), current_user: dict = Depends(
 @router.post("/", response_model=UserResponse, tags=["Admin - Usuários"])
 def criar_usuario(req: UserCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     check_gerenciar_equipe(current_user)
-    user_db = db.query(UserModel).filter(UserModel.email == req.email).first()
+    email = req.email.strip().lower()
+    user_db = db.query(UserModel).filter(func.lower(UserModel.email) == email).first()
     if user_db:
         raise HTTPException(status_code=400, detail="Este e-mail já está em uso.")
     
     novo_usuario = UserModel(
-        email=req.email,
+        email=email,
         senha_hash=get_password_hash(req.senha),
         role=req.role,
         grupo_id=req.grupo_id,
@@ -154,6 +197,14 @@ def criar_usuario(req: UserCreate, db: Session = Depends(get_db), current_user: 
     db.add(novo_usuario)
     db.commit()
     db.refresh(novo_usuario)
+    if is_meshcentral_plugin_enabled(db):
+        try:
+            provision_meshcentral_user(db, novo_usuario)
+        except MeshCentralConfigError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Usuário criado no Operion, mas não foi possível provisioná-lo no MeshCentral: {exc}",
+            ) from exc
     return novo_usuario
 
 @router.put("/{user_id}/resetar_senha", tags=["Admin - Usuários"])
@@ -200,6 +251,15 @@ def editar_usuario(user_id: int, req: UserUpdate, db: Session = Depends(get_db),
     user.ativo = req.ativo
     db.commit()
     db.refresh(user)
+    if is_meshcentral_plugin_enabled(db) and (user.meshcentral_username or user.ativo):
+        try:
+            user.meshcentral_user_id = None
+            provision_meshcentral_user(db, user)
+        except MeshCentralConfigError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Usuário atualizado no Operion, mas não foi possível sincronizar seus direitos no MeshCentral: {exc}",
+            ) from exc
     return user
 
 @router.get("/{user_id}/permissoes", tags=["Admin - Usuários"])

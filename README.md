@@ -13,6 +13,7 @@
 - 📡 **Broadcast** — dispare scripts em múltiplas lojas simultaneamente
 - 👥 **Gerenciamento de Equipe** — grupos com permissões customizadas (N1, N2, Desenvolvimento, etc.)
 - 📊 **Logs de Execução** — histórico completo de todos os disparos
+- 🔌 **Plugin MeshCentral** — Área de Trabalho remota, Terminal, Arquivos, Registro do Windows, Softwares instalados (com desinstalação) e Console do agente diretamente pelo Operion, com RBAC granular por equipe
 
 ## 🛠️ Tecnologias
 
@@ -113,6 +114,49 @@ Ao iniciar pela primeira vez, o sistema cria automaticamente um usuário adminis
 
 > ⚠️ **Troque imediatamente** a senha após o primeiro login!
 
+## 🔌 Plugin MeshCentral (Gerenciamento Remoto)
+
+O Operion integra-se ao servidor **MeshCentral** via WebSocket (`/control.ashx`) e proxy reverso HTTP/WS (`/api/meshcentral/proxy/`), permitindo acesso remoto integrado aos computadores das lojas sem expor credenciais administrativas aos técnicos.
+
+### 1. Organização esperada no MeshCentral
+
+- **Grupos de dispositivos**: crie os grupos das lojas no padrão `LOJA_NUMERO` (ex.: `LOJA_04`, `LOJA_06`, `LOJA_103`). Os grupos `LOJA_900` e `LOJA_990` são ignorados por restrição de acesso.
+- **Classificação automática por nome**:
+  - `SERVIDOR` / `SRV` → **Servidor**
+  - `PDV` / `CAIXA` / `CX` (ex.: `04PDV01`) → **Caixas (PDVs)** (associado automaticamente ao respectivo PDV pelo número)
+  - `BALCAO` / `BLC` → **Balcões**
+  - Demais ou `GERENCIA` / `ADM` / `FIN` → **Gerência**
+- **(Opcional — recomendado) `loginTokenKey` para SSO instantâneo**: no servidor MeshCentral, gere uma chave com `node meshcentral --logintokenkey` e adicione-a no `config.json` do MeshCentral. Com ela configurada no Operion, a abertura de sessões remotas gera tokens efêmeros `?login=` localmente em milissegundos (estilo Tactical RMM).
+
+### 2. Como configurar no Operion
+
+1. Acesse o sistema com um usuário do grupo **Administradores** e abra a aba **Plugins → MeshCentral** (`/plugins`).
+2. Preencha os campos:
+   - **URL do Servidor MeshCentral**: endereço completo com `http://` ou `https://` (sem `/control.ashx` no final).
+   - **Usuário** e **Senha**: conta administrativa do MeshCentral usada para sincronizar dispositivos e provisionar contas individuais por usuário.
+   - **Domínio MeshCentral (opcional)**: preencha apenas se utilizar domínio customizado no `config.json` do MeshCentral.
+   - **Token de Login / 2FA (opcional)** e **Chave `loginTokenKey` (opcional)**.
+   - **Ignorar verificação de certificado SSL**: marque se o MeshCentral usar certificado autoassinado em rede interna.
+3. Clique em **Testar Conexão** para validar a autenticação WebSocket.
+4. Ative a opção **Habilitado** e clique em **Salvar Configurações**.
+5. Clique em **Atualizar Computadores** (na própria aba Plugins) ou **Atualizar PCs** (dentro de uma loja) para importar os dispositivos e exibir o botão **Conexões remotas** nos cards.
+
+> 💡 As credenciais do plugin são armazenadas criptografadas no banco de dados utilizando a `SECRET_KEY` do `.env`. Não altere a `SECRET_KEY` após salvar as configurações sem reconfigurar as senhas/chaves no plugin.
+
+### 3. Permissões RBAC do MeshCentral
+
+Na aba **Equipe**, atribua apenas as funcionalidades desejadas para cada grupo (ex.: N1, N2, Admin):
+
+| Permissão | Funcionalidade liberada |
+|---|---|
+| `MESHCENTRAL_DESKTOP` | Área de Trabalho remota (via proxy MeshCentral) |
+| `MESHCENTRAL_TERMINAL` | Terminal remoto |
+| `MESHCENTRAL_FILES` | Gerenciador de Arquivos remoto |
+| `MESHCENTRAL_REGISTRY` | Editor de Registro do Windows (consultar, adicionar, editar e excluir) |
+| `MESHCENTRAL_SOFTWARE` | Listagem e desinstalação de aplicativos instalados |
+| `MESHCENTRAL_CONSOLE` | Console direto do agente MeshCentral |
+| `MESHCENTRAL_CLASSIFICAR` | Sincronização de dispositivos e alteração de categoria |
+
 ## 🧪 Testes Automatizados
 
 ```bash
@@ -126,11 +170,11 @@ O CI/CD via GitHub Actions executa os testes a cada `push` ou `pull_request` par
 
 ```
 ├── app/
-│   ├── api/          # Rotas FastAPI (auth, users, scripts, audit, agent)
-│   ├── core/         # Segurança JWT, banco de dados, configurações
+│   ├── api/          # Rotas FastAPI (auth, users, scripts, audit, agent, plugins, meshcentral)
+│   ├── core/         # Segurança JWT, criptografia, banco de dados, configurações
 │   ├── models/       # Models SQLAlchemy
 │   ├── schemas/      # Schemas Pydantic V2
-│   └── services/     # Workers de execução ODBC e scan WMI
+│   └── services/     # Workers ODBC, scan WMI e integração MeshCentral
 ├── frontend/
 │   └── src/
 │       └── components/  # Componentes React

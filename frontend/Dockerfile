@@ -17,18 +17,38 @@ FROM nginx:alpine as production-stage
 # Copy built assets from build-stage
 COPY --from=build-stage /app/dist /usr/share/nginx/html
 
-# Proxy /api to the backend container and preserve React Router history API.
+# Proxy /api and MeshCentral HTTP/WebSocket routes to the backend container.
 RUN printf '%s\n' \
+    'map $http_upgrade $connection_upgrade {' \
+    '    default upgrade;' \
+    '    "" close;' \
+    '}' \
     'server {' \
     '    listen 80;' \
     '    server_name _;' \
     '    location ~ ^/(api|lojas|scripts|execucoes|agentes|broadcast)(/|$) {' \
     '        proxy_pass http://backend:8080;' \
     '        proxy_http_version 1.1;' \
+    '        proxy_set_header Upgrade $http_upgrade;' \
+    '        proxy_set_header Connection $connection_upgrade;' \
     '        proxy_set_header Host $host;' \
     '        proxy_set_header X-Real-IP $remote_addr;' \
     '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;' \
     '        proxy_set_header X-Forwarded-Proto $scheme;' \
+    '        proxy_read_timeout 3600s;' \
+    '        proxy_send_timeout 3600s;' \
+    '    }' \
+    '    location ~ (control|meshrelay)\.ashx$ {' \
+    '        proxy_pass http://backend:8080;' \
+    '        proxy_http_version 1.1;' \
+    '        proxy_set_header Upgrade $http_upgrade;' \
+    '        proxy_set_header Connection $connection_upgrade;' \
+    '        proxy_set_header Host $host;' \
+    '        proxy_set_header X-Real-IP $remote_addr;' \
+    '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;' \
+    '        proxy_set_header X-Forwarded-Proto $scheme;' \
+    '        proxy_read_timeout 3600s;' \
+    '        proxy_send_timeout 3600s;' \
     '    }' \
     '    location / {' \
     '        root /usr/share/nginx/html;' \

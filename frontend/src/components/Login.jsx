@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { KeyRound, ShieldCheck, Mail } from 'lucide-react';
 import { API } from '../config';
+import { usePlugins } from '../context/pluginContextStore';
 
 export default function Login() {
   const navigate = useNavigate();
+  const { refreshPlugins } = usePlugins();
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [erro, setErro] = useState('');
@@ -37,6 +39,7 @@ export default function Login() {
           localStorage.setItem('role', data.role);
           localStorage.setItem('permissions', data.permissions || '');
           localStorage.removeItem('login_block_until');
+          await refreshPlugins();
           navigate('/dashboard');
         }
       } else if (res.status === 429 || res.headers.get('Retry-After')) {

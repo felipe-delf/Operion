@@ -24,6 +24,7 @@ import app.models.script        # noqa: F401 — registra 'scripts'
 import app.models.audit         # noqa: F401 — registra 'audit_rules' e 'audit_groups'
 import app.models.agent         # noqa: F401 — registra 'pc_status_snapshots'
 import app.models.execution_log # noqa: F401 — registra 'execution_logs'
+import app.models.plugin        # noqa: F401 — registra 'plugins_config'
 
 from app.core.database import get_db
 from app.core.security import get_password_hash

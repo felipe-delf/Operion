@@ -7,6 +7,7 @@ from sqlalchemy.dialects import mysql
 from sqlalchemy.schema import CreateTable
 
 from app.core.database import (
+    _build_pk_autoincrement_sql,
     _build_widen_column_sql,
     build_database_url,
     sync_database_schema,
@@ -18,6 +19,7 @@ import app.models.script        # noqa: F401
 import app.models.audit         # noqa: F401
 import app.models.agent         # noqa: F401
 import app.models.execution_log # noqa: F401
+import app.models.plugin        # noqa: F401
 
 
 def test_build_database_url_defaults_to_mariadb_without_sqlite_fallback(monkeypatch):
@@ -157,3 +159,36 @@ def test_widen_column_sql_for_mariadb():
     # VARCHAR menor -> amplia preservando NOT NULL
     sql_widen = _build_widen_column_sql(conn, "audit_rules", col_v150, {"type": String(50), "nullable": False})
     assert sql_widen == "ALTER TABLE audit_rules MODIFY COLUMN nome VARCHAR(150) NOT NULL"
+
+
+def test_pk_autoincrement_sql_for_mariadb():
+    class _FakeConn:
+        dialect = mysql.dialect()
+
+    conn = _FakeConn()
+    id_col = Base.metadata.tables["plugins_config"].c.id
+
+    # Sem PK, sem AUTO_INCREMENT e nullable=True -> preenche NULLs e aplica PK + AUTO_INCREMENT
+    stmts = _build_pk_autoincrement_sql(
+        conn,
+        "plugins_config",
+        id_col,
+        {"nullable": True, "autoincrement": False},
+        pk_cols=[],
+    )
+    assert len(stmts) == 3
+    assert "SET @operion_next_id" in stmts[0]
+    assert "UPDATE plugins_config SET id =" in stmts[1]
+    assert stmts[2] == "ALTER TABLE plugins_config MODIFY COLUMN id INT NOT NULL AUTO_INCREMENT PRIMARY KEY"
+
+    # Já tem PK e AUTO_INCREMENT -> não faz nada
+    assert (
+        _build_pk_autoincrement_sql(
+            conn,
+            "plugins_config",
+            id_col,
+            {"nullable": False, "autoincrement": True},
+            pk_cols=["id"],
+        )
+        == []
+    )

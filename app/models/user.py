@@ -19,6 +19,10 @@ class UserModel(Base):
     grupo_id = Column(Integer, ForeignKey("user_grupos.id"), nullable=True)
     exige_troca_senha = Column(Boolean, default=True)
     ativo = Column(Boolean, default=True)  # False = usuário bloqueado, não consegue logar
+    meshcentral_username = Column(String(64), nullable=True)
+    meshcentral_user_id = Column(String(128), nullable=True)
+    meshcentral_password_enc = Column(String(512), nullable=True)
+    meshcentral_login_token_enc = Column(String(1024), nullable=True)
 
     grupo = relationship("UserGroupModel")
     scripts_permitidos = relationship("ScriptModel", secondary=user_script_access)
