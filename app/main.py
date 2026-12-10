@@ -4,10 +4,10 @@ from dotenv import load_dotenv
 # Carrega as variáveis de ambiente antes de tudo
 load_dotenv()
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.database import create_tables, SessionLocal
+from app.core.database import create_tables, get_db, SessionLocal
 from app.core.security import get_password_hash, verify_password
 
 from app.models.user import UserModel
@@ -16,12 +16,16 @@ from app.models.script import ScriptModel # Garante criação da tabela de scrip
 from app.models.audit import AuditRuleModel, AuditGroupModel  # Garante criação das tabelas audit_rules e audit_groups
 from app.models.agent import PcStatusSnapshot  # Garante que a tabela seja criada
 from app.models.execution_log import ExecutionLogModel  # Garante criação da tabela de logs de execução
+from app.models.plugin import PluginConfigModel  # Garante criação da tabela de configuração de plugins
+from app.models.mesh_device import MeshDeviceModel  # Garante criação da tabela de dispositivos MeshCentral
 
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
 from app.api.audit import router as audit_router
 from app.api.agent import router as agent_router
 from app.api.routes import router as scripts_router
+from app.api.plugins import router as plugins_router
+from app.api.meshcentral import relay_meshcentral_websocket, router as meshcentral_router
 
 # Cria todas as tabelas no banco de dados ao iniciar
 create_tables()
@@ -58,17 +62,26 @@ try:
         administradores = UserGroupModel(
             nome="Administradores",
             descricao="Administração total da TI, infraestrutura, acessos e execução de scripts",
-            permissoes="VER_DASHBOARD,EXECUTAR_SCRIPT,GERENCIAR_COFRE,GERENCIAR_AUDITORIA,VER_LOGS,EXECUTAR_BROADCAST,GERENCIAR_EQUIPE",
+            permissoes=(
+                "VER_DASHBOARD,EXECUTAR_SCRIPT,GERENCIAR_COFRE,GERENCIAR_AUDITORIA,"
+                "VER_LOGS,EXECUTAR_BROADCAST,GERENCIAR_EQUIPE,"
+                "MESHCENTRAL_DESKTOP,MESHCENTRAL_TERMINAL,MESHCENTRAL_FILES,"
+                "MESHCENTRAL_REGISTRY,MESHCENTRAL_SOFTWARE,MESHCENTRAL_CONSOLE,MESHCENTRAL_CLASSIFICAR"
+            ),
             parent_id=None
         )
         db.add(administradores)
         db.commit()
         db.refresh(administradores)
     else:
-        # Só garante que Administradores nunca perde GERENCIAR_EQUIPE (segurança mínima)
+        # Só garante que Administradores nunca perde GERENCIAR_EQUIPE e permissões essenciais
         permissoes_admin = set(administradores.permissoes.split(","))
-        permissoes_obrigatorias = {"VER_DASHBOARD", "EXECUTAR_SCRIPT", "GERENCIAR_COFRE",
-                                   "GERENCIAR_AUDITORIA", "VER_LOGS", "EXECUTAR_BROADCAST", "GERENCIAR_EQUIPE"}
+        permissoes_obrigatorias = {
+            "VER_DASHBOARD", "EXECUTAR_SCRIPT", "GERENCIAR_COFRE",
+            "GERENCIAR_AUDITORIA", "VER_LOGS", "EXECUTAR_BROADCAST", "GERENCIAR_EQUIPE",
+            "MESHCENTRAL_DESKTOP", "MESHCENTRAL_TERMINAL", "MESHCENTRAL_FILES",
+            "MESHCENTRAL_REGISTRY", "MESHCENTRAL_SOFTWARE", "MESHCENTRAL_CONSOLE", "MESHCENTRAL_CLASSIFICAR",
+        }
         if not permissoes_obrigatorias.issubset(permissoes_admin):
             administradores.permissoes = ",".join(sorted(permissoes_admin | permissoes_obrigatorias))
             db.commit()
@@ -201,8 +214,30 @@ app.include_router(users_router,   prefix="/api/usuarios")
 app.include_router(audit_router,   prefix="/api")
 app.include_router(agent_router,   prefix="/api")
 app.include_router(scripts_router, prefix="/api")
+app.include_router(plugins_router, prefix="/api")
+app.include_router(meshcentral_router, prefix="/api")
 
 
 @app.get("/")
 def root():
     return {"message": "API Operion v2.0 Online. Acesse /docs para a documentação interativa."}
+
+
+@app.websocket("/control.ashx")
+async def meshcentral_root_control_ws(ws_client: WebSocket, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "control.ashx", db)
+
+
+@app.websocket("/meshrelay.ashx")
+async def meshcentral_root_relay_ws(ws_client: WebSocket, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "meshrelay.ashx", db)
+
+
+@app.websocket("/{mesh_domain}/control.ashx")
+async def meshcentral_domain_control_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "control.ashx", db)
+
+
+@app.websocket("/{mesh_domain}/meshrelay.ashx")
+async def meshcentral_domain_relay_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "meshrelay.ashx", db)

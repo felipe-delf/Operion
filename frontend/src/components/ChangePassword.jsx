@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { ShieldAlert, Key } from 'lucide-react';
 import { API } from '../config';
+import { usePlugins } from '../context/pluginContextStore';
 
 export default function ChangePassword() {
   const [senha, setSenha] = useState('');
   const [confirmaSenha, setConfirmaSenha] = useState('');
   const [erro, setErro] = useState('');
   const navigate = useNavigate();
+  const { refreshPlugins } = usePlugins();
   const location = useLocation();
   const userId = location.state?.userId;
 
@@ -36,6 +38,7 @@ export default function ChangePassword() {
         localStorage.setItem('token', data.access_token);
         localStorage.setItem('role', data.role);
         localStorage.setItem('permissions', data.permissions || '');
+        await refreshPlugins();
         navigate('/dashboard');
       } else {
         setErro(data.detail || 'Erro ao redefinir senha');

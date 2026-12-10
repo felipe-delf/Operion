@@ -8,7 +8,11 @@ import AdminScripts from './components/AdminScripts';
 import AuditRules from './components/AuditRules';
 import ExecutionLogs from './components/ExecutionLogs';
 import MassExecution from './components/MassExecution';
-import { Shield, Users, LogOut, Code, ShieldCheck, ClipboardList, Radio, Sun, Moon } from 'lucide-react';
+import Plugins from './components/Plugins';
+import RemoteManagement from './components/RemoteManagement';
+import { PluginProvider } from './context/PluginContext';
+import { usePlugins } from './context/pluginContextStore';
+import { Shield, Users, LogOut, Code, ShieldCheck, ClipboardList, Radio, Sun, Moon, Plug } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import './index.css';
 
@@ -18,7 +22,9 @@ import './index.css';
 const originalFetch = window.fetch;
 window.fetch = async (...args) => {
   const response = await originalFetch(...args);
-  if (response.status === 401 || response.status === 403) {
+  const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+  const isMeshFeature403 = response.status === 403 && reqUrl.includes('/api/meshcentral/');
+  if ((response.status === 401 || response.status === 403) && !isMeshFeature403) {
     // Evita loop infinito se já estiver na tela de login
     if (window.location.pathname !== '/' && window.location.pathname !== '/change-password') {
       localStorage.removeItem('token');
@@ -53,20 +59,39 @@ function ProtectedRoute({ children, permission }) {
   return children;
 }
 
+// Proteção estrita para rotas exclusivas de Administradores (ex: Plugins)
+function AdminRoute({ children }) {
+  const token = localStorage.getItem('token');
+  const role = localStorage.getItem('role') || '';
+
+  if (!token) {
+    return <Navigate to="/" replace />;
+  }
+
+  if (role !== 'Admin' && role !== 'Administradores') {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return children;
+}
+
 function Navbar() {
   const navigate = useNavigate();
+  const { isMeshCentralEnabled, resetPlugins } = usePlugins();
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme); }, [theme]);
   const role = localStorage.getItem('role') || '';
   const permissions = localStorage.getItem('permissions') || '';
+  const isAdmin = role === 'Admin' || role === 'Administradores';
 
   // Admin sempre tem todas as permissões no frontend (evita deslogar após atualização)
   const hasPermission = (permission) => {
-    if (role === 'Admin' || role === 'Administradores') return true;
+    if (isAdmin) return true;
     return permissions.includes(permission);
   };
 
   const handleLogout = () => {
+    resetPlugins();
     localStorage.clear();
     navigate('/');
   };
@@ -113,6 +138,12 @@ function Navbar() {
             <Link to="/execucao-massa" style={linkStyle}><Radio size={16} /> Broadcast</Link>
           )}
 
+          {isAdmin && (
+            <Link to="/plugins" style={linkStyle}>
+              <Plug size={16} /> Plugins
+            </Link>
+          )}
+
           {hasPermission('VER_LOGS') && (
             <Link
               to="/logs"
@@ -132,7 +163,17 @@ function Navbar() {
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: '8px' }}>
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        {isMeshCentralEnabled && (
+          <span
+            className="plugin-navbar-badge"
+            title="Plugin MeshCentral habilitado"
+            onClick={isAdmin ? () => navigate('/plugins') : undefined}
+            style={{ cursor: isAdmin ? 'pointer' : 'default' }}
+          >
+            <Plug size={13} /> MeshCentral Ativo
+          </span>
+        )}
         <button className="btn" type="button" aria-label="Alternar tema" title="Alternar tema" onClick={() => setTheme(value => value === 'dark' ? 'light' : 'dark')} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '8px 10px' }}>
           {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
         </button>
@@ -157,19 +198,23 @@ function Layout({ children }) {
 
 function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/"                element={<Login />} />
-        <Route path="/change-password" element={<ChangePassword />} />
-        <Route path="/dashboard"       element={<ProtectedRoute><Layout><Dashboard /></Layout></ProtectedRoute>} />
-        <Route path="/loja/:id"        element={<ProtectedRoute><Layout><StoreMonitor /></Layout></ProtectedRoute>} />
-        <Route path="/equipe"          element={<ProtectedRoute permission="GERENCIAR_EQUIPE"><Layout><Team /></Layout></ProtectedRoute>} />
-        <Route path="/scripts"         element={<ProtectedRoute permission="GERENCIAR_COFRE"><Layout><AdminScripts /></Layout></ProtectedRoute>} />
-        <Route path="/auditoria"       element={<ProtectedRoute permission="GERENCIAR_AUDITORIA"><Layout><AuditRules /></Layout></ProtectedRoute>} />
-        <Route path="/logs"            element={<ProtectedRoute permission="VER_LOGS"><Layout><ExecutionLogs /></Layout></ProtectedRoute>} />
-        <Route path="/execucao-massa"  element={<ProtectedRoute permission="EXECUTAR_BROADCAST"><Layout><MassExecution /></Layout></ProtectedRoute>} />
-      </Routes>
-    </BrowserRouter>
+    <PluginProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/"                element={<Login />} />
+          <Route path="/change-password" element={<ChangePassword />} />
+          <Route path="/dashboard"       element={<ProtectedRoute><Layout><Dashboard /></Layout></ProtectedRoute>} />
+          <Route path="/loja/:id"        element={<ProtectedRoute><Layout><StoreMonitor /></Layout></ProtectedRoute>} />
+          <Route path="/equipe"          element={<ProtectedRoute permission="GERENCIAR_EQUIPE"><Layout><Team /></Layout></ProtectedRoute>} />
+          <Route path="/scripts"         element={<ProtectedRoute permission="GERENCIAR_COFRE"><Layout><AdminScripts /></Layout></ProtectedRoute>} />
+          <Route path="/auditoria"       element={<ProtectedRoute permission="GERENCIAR_AUDITORIA"><Layout><AuditRules /></Layout></ProtectedRoute>} />
+          <Route path="/logs"            element={<ProtectedRoute permission="VER_LOGS"><Layout><ExecutionLogs /></Layout></ProtectedRoute>} />
+          <Route path="/execucao-massa"  element={<ProtectedRoute permission="EXECUTAR_BROADCAST"><Layout><MassExecution /></Layout></ProtectedRoute>} />
+          <Route path="/plugins"         element={<AdminRoute><Layout><Plugins /></Layout></AdminRoute>} />
+          <Route path="/remote/:deviceId" element={<ProtectedRoute><RemoteManagement /></ProtectedRoute>} />
+        </Routes>
+      </BrowserRouter>
+    </PluginProvider>
   );
 }
 

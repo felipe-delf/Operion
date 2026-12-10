@@ -10,9 +10,11 @@ python-dotenv
 pyodbc
 pymysql
 cryptography
+websocket-client
+websockets
+httpx
 
 # Dependências usadas pelo CI e pelos testes automatizados
 pytest
-httpx
 pytest-asyncio
 pytest-cov

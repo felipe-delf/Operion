@@ -206,13 +206,20 @@ export default function Team() {
   const token = () => localStorage.getItem('token');
 
   const SISTEM_PERMISSIONS = [
-    { key: 'VER_DASHBOARD',       label: 'Painel Central',        desc: 'Visualizar Dashboard' },
-    { key: 'EXECUTAR_SCRIPT',     label: 'Executar Scripts',       desc: 'Rodar scripts SQL pontuais nas lojas individualmente' },
-    { key: 'GERENCIAR_COFRE',     label: 'Gerenciar Cofre SQL',    desc: 'Criar, editar e excluir scripts' },
-    { key: 'GERENCIAR_AUDITORIA', label: 'Gerenciar Auditoria',    desc: 'Criar e alterar regras fiscais' },
-    { key: 'VER_LOGS',            label: 'Visualizar Logs',        desc: 'Ver histórico completo de auditoria de disparos' },
-    { key: 'EXECUTAR_BROADCAST',  label: 'Disparar Broadcast',     desc: 'Executar scripts em lote em todas as lojas' },
-    { key: 'GERENCIAR_EQUIPE',    label: 'Gerenciar Equipe e RBAC',desc: 'Criar usuários e editar grupos' },
+    { key: 'VER_DASHBOARD',         label: 'Painel Central',              desc: 'Visualizar Dashboard' },
+    { key: 'EXECUTAR_SCRIPT',       label: 'Executar Scripts',            desc: 'Rodar scripts SQL pontuais nas lojas individualmente' },
+    { key: 'GERENCIAR_COFRE',       label: 'Gerenciar Cofre SQL',         desc: 'Criar, editar e excluir scripts' },
+    { key: 'GERENCIAR_AUDITORIA',   label: 'Gerenciar Auditoria',         desc: 'Criar e alterar regras fiscais' },
+    { key: 'VER_LOGS',              label: 'Visualizar Logs',             desc: 'Ver histórico completo de auditoria de disparos' },
+    { key: 'EXECUTAR_BROADCAST',    label: 'Disparar Broadcast',          desc: 'Executar scripts em lote em todas as lojas' },
+    { key: 'GERENCIAR_EQUIPE',      label: 'Gerenciar Equipe e RBAC',     desc: 'Criar usuários e editar grupos' },
+    { key: 'MESHCENTRAL_DESKTOP',   label: 'MeshCentral: Área de Trabalho', desc: 'Acessar área de trabalho remota dos computadores' },
+    { key: 'MESHCENTRAL_TERMINAL',  label: 'MeshCentral: Terminal',       desc: 'Acessar terminal remoto (CMD/PowerShell)' },
+    { key: 'MESHCENTRAL_FILES',     label: 'MeshCentral: Arquivos',       desc: 'Navegar e gerenciar arquivos remotos' },
+    { key: 'MESHCENTRAL_REGISTRY',  label: 'MeshCentral: Registro',       desc: 'Consultar e editar Registro (Registry) do Windows' },
+    { key: 'MESHCENTRAL_SOFTWARE',  label: 'MeshCentral: Software',       desc: 'Visualizar softwares instalados nos computadores' },
+    { key: 'MESHCENTRAL_CONSOLE',   label: 'MeshCentral: Console',        desc: 'Executar comandos no console do agente MeshCentral' },
+    { key: 'MESHCENTRAL_CLASSIFICAR', label: 'MeshCentral: Classificar PCs', desc: 'Alterar categoria (Servidor, Caixas, Balcões, Gerência)' },
   ];
 
   const loadData = useCallback(() => {

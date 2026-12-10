@@ -1,12 +1,21 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Store, Search, X } from 'lucide-react';
+import { Store, Search, X, Plug } from 'lucide-react';
 import { API } from '../config';
+import { usePlugins } from '../context/pluginContextStore';
+
+const MESHCENTRAL_BANNER_DISMISSED_KEY = 'operion_mesh_banner_dismissed';
 
 export default function Dashboard() {
   const [lojas, setLojas]   = useState([]);
   const [busca, setBusca]   = useState('');
+  const [meshBannerDismissed, setMeshBannerDismissed] = useState(
+    () => localStorage.getItem(MESHCENTRAL_BANNER_DISMISSED_KEY) === 'true',
+  );
   const navigate = useNavigate();
+  const { isMeshCentralEnabled } = usePlugins();
+  const role = localStorage.getItem('role') || '';
+  const isAdmin = role === 'Admin' || role === 'Administradores';
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -37,8 +46,47 @@ export default function Dashboard() {
       || loja.cnpj?.replace(/\D/g, '').includes(q.replace(/\D/g, ''));
   });
 
+  const dismissMeshBanner = () => {
+    localStorage.setItem(MESHCENTRAL_BANNER_DISMISSED_KEY, 'true');
+    setMeshBannerDismissed(true);
+  };
+
   return (
     <div>
+      {isAdmin && isMeshCentralEnabled && !meshBannerDismissed && (
+        <div
+          className="plugin-mode-banner"
+          role="status"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Plug size={16} />
+            <span>
+              <strong>Modo MeshCentral ativo:</strong> o plugin MeshCentral está habilitado e conectado à estrutura do Operion.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissMeshBanner}
+            aria-label="Fechar notificação"
+            title="Fechar notificação"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'inherit',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              padding: '2px',
+              opacity: 0.8,
+              flexShrink: 0,
+            }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* ── Header + Busca ── */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
         <div>

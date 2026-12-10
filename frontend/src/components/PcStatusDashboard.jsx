@@ -128,7 +128,6 @@ function PcCard({ pc }) {
 
   const diskTotal = pc.disco_total_gb;
   const diskFree = pc.disco_livre_gb;
-  const dias = pc.backup_dias_atras;
   const isExpress = pc.sql_edition && pc.sql_edition.toLowerCase().includes('express');
   const dbMdfMB = pc.db_mdf_size_mb ?? pc.db_size_mb ?? 0;
   const dbLdfMB = pc.db_ldf_size_mb ?? 0;
@@ -258,29 +257,6 @@ function PcCard({ pc }) {
                 </div>
               )}
             </div>
-          )}
-
-          {/* Backup Age */}
-          {dias != null ? (
-            <div style={{
-              padding: '5px 8px', borderRadius: 8, fontSize: 10, fontWeight: 600, marginBottom: 8,
-              background: dias <= 1 ? 'rgba(52,211,153,0.08)' : dias <= 3 ? 'rgba(245,158,11,0.08)' : 'rgba(239,68,68,0.08)',
-              border: `1px solid ${dias <= 1 ? 'rgba(52,211,153,0.2)' : dias <= 3 ? 'rgba(245,158,11,0.2)' : 'rgba(239,68,68,0.2)'}`,
-              color: dias <= 1 ? '#34d399' : dias <= 3 ? '#fbbf24' : '#f87171',
-              display: 'flex', alignItems: 'center', gap: 4
-            }}>
-              {dias <= 1 ? `✅ Backup em dia (${dias === 0 ? 'hoje' : 'ontem'})` : dias <= 3 ? `⚠️ Backup pendente (${dias} dias)` : `🚨 Backup CRÍTICO: ${dias} dias!`}
-            </div>
-          ) : (
-            isServ && (
-              <div style={{
-                padding: '5px 8px', borderRadius: 8, fontSize: 10, fontWeight: 700, marginBottom: 8,
-                background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)',
-                color: '#f87171', display: 'flex', alignItems: 'center', gap: 4
-              }}>
-                🚨 ALERTA CRÍTICO: Sem histórico de backup!
-              </div>
-            )
           )}
 
           <SqlBadge version={pc.sql_version} edition={pc.sql_edition} level={pc.sql_level} />

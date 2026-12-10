@@ -4,7 +4,10 @@ Cobre: CRUD de grupos, CRUD de usuários, failsafe de último admin,
        proteção contra exclusão do grupo Administradores.
 """
 import pytest
+from unittest.mock import patch
 from tests.conftest import auth_headers
+from app.models.user import UserModel
+from app.services.meshcentral import MeshCentralConfigError
 
 
 class TestGrupos:
@@ -128,6 +131,73 @@ class TestUsuarios:
         assert data["email"] == "novousuario@teste.com"
         assert data["exige_troca_senha"] is True  # Deve exigir troca no primeiro login
 
+    def test_criar_usuario_provisiona_conta_meshcentral(self, client, admin_token, suporte_group):
+        with patch("app.api.users.is_meshcentral_plugin_enabled", return_value=True), patch(
+            "app.api.users.provision_meshcentral_user"
+        ) as provision:
+            res = client.post("/api/usuarios/", headers=auth_headers(admin_token), json={
+                "email": "NovoUsuario@teste.com",
+                "senha": "Senha@123",
+                "role": "User",
+                "grupo_id": suporte_group.id,
+            })
+
+        assert res.status_code == 200
+        assert res.json()["email"] == "novousuario@teste.com"
+        provision.assert_called_once()
+        assert provision.call_args.args[1].email == "novousuario@teste.com"
+
+    def test_editar_grupo_sincroniza_direitos_dos_usuarios_meshcentral(
+        self, client, admin_token, suporte_group, db_session
+    ):
+        mesh_user = UserModel(
+            email="meshuser@teste.com",
+            senha_hash="hash",
+            role="User",
+            grupo_id=suporte_group.id,
+            meshcentral_username="meshuser",
+            meshcentral_password_enc="encrypted",
+            ativo=True,
+        )
+        db_session.add(mesh_user)
+        db_session.commit()
+
+        with patch("app.api.users.is_meshcentral_plugin_enabled", return_value=True), patch(
+            "app.api.users.provision_meshcentral_user"
+        ) as provision:
+            res = client.put(
+                f"/api/usuarios/grupos/{suporte_group.id}",
+                headers=auth_headers(admin_token),
+                json={
+                    "nome": suporte_group.nome,
+                    "descricao": suporte_group.descricao,
+                    "permissoes": "MESHCENTRAL_DESKTOP",
+                    "parent_id": suporte_group.parent_id,
+                },
+            )
+
+        assert res.status_code == 200
+        provision.assert_called_once()
+        assert provision.call_args.args[1].email == "meshuser@teste.com"
+
+    def test_criacao_local_persiste_e_explica_falha_no_provisionamento_mesh(
+        self, client, admin_token, suporte_group, db_session
+    ):
+        with patch("app.api.users.is_meshcentral_plugin_enabled", return_value=True), patch(
+            "app.api.users.provision_meshcentral_user",
+            side_effect=MeshCentralConfigError("permissão de gerenciamento insuficiente"),
+        ):
+            res = client.post("/api/usuarios/", headers=auth_headers(admin_token), json={
+                "email": "incompleto@teste.com",
+                "senha": "Senha@123",
+                "role": "User",
+                "grupo_id": suporte_group.id,
+            })
+
+        assert res.status_code == 502
+        assert "criado no Operion" in res.json()["detail"]
+        assert db_session.query(UserModel).filter_by(email="incompleto@teste.com").first()
+
     def test_criar_usuario_email_duplicado_retorna_400(self, client, admin_token, admin_user, suporte_group):
         """Não deve permitir dois usuários com o mesmo e-mail."""
         res = client.post("/api/usuarios/", headers=auth_headers(admin_token), json={
@@ -185,3 +255,24 @@ class TestUsuarios:
             headers={"Authorization": "Bearer token_invalido_aqui"}
         )
         assert res.status_code == 401
+
+    def test_editar_usuario_provisiona_conta_meshcentral_quando_ainda_nao_existia(
+        self, client, admin_token, suporte_user, suporte_group
+    ):
+        assert suporte_user.meshcentral_username is None
+        with patch("app.api.users.is_meshcentral_plugin_enabled", return_value=True), patch(
+            "app.api.users.provision_meshcentral_user"
+        ) as provision:
+            res = client.put(
+                f"/api/usuarios/{suporte_user.id}",
+                headers=auth_headers(admin_token),
+                json={
+                    "role": "User",
+                    "grupo_id": suporte_group.id,
+                    "ativo": True,
+                },
+            )
+
+        assert res.status_code == 200
+        provision.assert_called_once()
+        assert provision.call_args.args[1].id == suporte_user.id

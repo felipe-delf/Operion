@@ -1,7 +1,7 @@
 import os
 
 from dotenv import load_dotenv
-from sqlalchemy import String, Text, create_engine, inspect, text
+from sqlalchemy import Integer, String, Text, create_engine, inspect, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import sessionmaker
 from app.models.base import Base
@@ -76,6 +76,8 @@ def _import_all_models() -> None:
     import app.models.audit          # noqa: F401
     import app.models.agent          # noqa: F401
     import app.models.execution_log  # noqa: F401
+    import app.models.plugin         # noqa: F401
+    import app.models.mesh_device    # noqa: F401
 
 
 def _scalar_default_sql(column) -> str:
@@ -134,6 +136,49 @@ def _build_widen_column_sql(conn, table_name: str, column, db_col: dict) -> str 
     return f"ALTER TABLE {quoted_table} MODIFY COLUMN {quoted_col} {target_type_sql} {null_clause}"
 
 
+def _build_pk_autoincrement_sql(
+    conn,
+    table_name: str,
+    column,
+    db_col: dict,
+    pk_cols: list[str],
+) -> list[str]:
+    """
+    Em MySQL/MariaDB, garante que colunas PK inteiras (ex: `id`) tenham PRIMARY KEY e AUTO_INCREMENT.
+    Preenche eventuais valores NULL antes de aplicar NOT NULL AUTO_INCREMENT.
+    """
+    if conn.dialect.name not in ("mysql", "mariadb"):
+        return []
+    if not column.primary_key or len(column.table.primary_key.columns) != 1:
+        return []
+    if not isinstance(column.type, Integer) or column.autoincrement is False:
+        return []
+
+    missing_pk = column.name.lower() not in {c.lower() for c in pk_cols}
+    missing_autoinc = not bool(db_col.get("autoincrement", False))
+    if not missing_pk and not missing_autoinc:
+        return []
+
+    preparer = conn.dialect.identifier_preparer
+    quoted_table = preparer.quote(table_name)
+    quoted_col = preparer.quote(column.name)
+    statements: list[str] = []
+
+    if db_col.get("nullable", True):
+        statements.append(
+            f"SET @operion_next_id = (SELECT COALESCE(MAX({quoted_col}), 0) FROM {quoted_table})"
+        )
+        statements.append(
+            f"UPDATE {quoted_table} SET {quoted_col} = (@operion_next_id := @operion_next_id + 1) WHERE {quoted_col} IS NULL"
+        )
+
+    pk_clause = " PRIMARY KEY" if missing_pk else ""
+    statements.append(
+        f"ALTER TABLE {quoted_table} MODIFY COLUMN {quoted_col} INT NOT NULL AUTO_INCREMENT{pk_clause}"
+    )
+    return statements
+
+
 def sync_database_schema(target_engine=None) -> dict:
     """
     Inspeciona o banco e sincroniza tabelas/colunas de forma não destrutiva:
@@ -162,6 +207,7 @@ def sync_database_schema(target_engine=None) -> dict:
             existing_cols = {
                 col["name"].lower(): col for col in inspector.get_columns(actual_table_name)
             }
+            pk_cols = inspector.get_pk_constraint(actual_table_name).get("constrained_columns") or []
             for column in table.columns:
                 existing_col = existing_cols.get(column.name.lower())
                 if existing_col is None:
@@ -171,6 +217,8 @@ def sync_database_schema(target_engine=None) -> dict:
                     widen_sql = _build_widen_column_sql(conn, actual_table_name, column, existing_col)
                     if widen_sql:
                         pending_alters.append(("adapt", actual_table_name, column.name, widen_sql))
+                    for pk_sql in _build_pk_autoincrement_sql(conn, actual_table_name, column, existing_col, pk_cols):
+                        pending_alters.append(("adapt", actual_table_name, column.name, pk_sql))
 
         if not missing_tables and not pending_alters:
             print("[DB] Estrutura verificada: todas as tabelas já estão corretas. Nenhuma alteração aplicada.")
@@ -183,10 +231,13 @@ def sync_database_schema(target_engine=None) -> dict:
 
         for kind, table_name, col_name, sql in pending_alters:
             conn.execute(text(sql))
+            target_ref = f"{table_name}.{col_name}"
             if kind == "add":
-                report["columns_added"].append(f"{table_name}.{col_name}")
+                if target_ref not in report["columns_added"]:
+                    report["columns_added"].append(target_ref)
             else:
-                report["columns_adapted"].append(f"{table_name}.{col_name}")
+                if target_ref not in report["columns_adapted"]:
+                    report["columns_adapted"].append(target_ref)
 
         if report["columns_added"]:
             print(f"[DB] Colunas adicionadas: {', '.join(report['columns_added'])}")
