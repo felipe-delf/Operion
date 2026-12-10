@@ -428,19 +428,44 @@ def _meshcentral_base_path(cfg: dict) -> str:
     return f"{base_path}/{domain}" if domain else base_path
 
 
+_INSECURE_CLIPBOARD_SHIM = (
+    "<script>"
+    "(function(){"
+    "if(typeof navigator!=='undefined'&&!navigator.clipboard){"
+    "try{"
+    "Object.defineProperty(navigator,'clipboard',{"
+    "value:{"
+    "readText:function(){return Promise.reject(new Error('Clipboard requires HTTPS'));},"
+    "writeText:function(){return Promise.reject(new Error('Clipboard requires HTTPS'));}"
+    "},"
+    "configurable:true"
+    "});"
+    "}catch(e){}"
+    "}"
+    "})();"
+    "</script>"
+)
+
+
 def _rewrite_mesh_html(html: str, server_url: str, base_path: str = "") -> str:
     parsed = urlparse(server_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     ws_origin = f"{'wss' if parsed.scheme == 'https' else 'ws'}://{parsed.netloc}"
 
+    head_injection = ""
     if "<base " not in html.lower():
+        head_injection += '<base href="/api/meshcentral/proxy/">'
+    head_injection += _INSECURE_CLIPBOARD_SHIM
+    if re.search(r"<head[^>]*>", html, flags=re.IGNORECASE):
         html = re.sub(
             r"(<head[^>]*>)",
-            r'\1<base href="/api/meshcentral/proxy/">',
+            rf"\1{head_injection}",
             html,
             count=1,
             flags=re.IGNORECASE,
         )
+    else:
+        html = f"{head_injection}{html}"
     if base_path:
         escaped_base = re.escape(base_path.rstrip("/"))
         html = re.sub(
