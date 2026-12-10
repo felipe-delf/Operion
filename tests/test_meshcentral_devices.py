@@ -1007,6 +1007,7 @@ def test_proxy_reescreve_caminhos_de_dominio_e_injeta_meshauth_do_usuario():
     assert "/api/meshcentral/proxy/styles/style.css" in rewritten_html
     assert "/api/meshcentral/proxy/scripts/main.js" in rewritten_html
     assert "/Operion/" not in rewritten_html
+    assert "navigator,'clipboard'" in rewritten_html
 
     js = "var u = '/Operion/control.ashx'; var r = \"/Operion/meshrelay.ashx\";"
     rewritten_js = _rewrite_mesh_js(js, base_path="/Operion")
