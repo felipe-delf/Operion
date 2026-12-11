@@ -1,21 +1,63 @@
+# Git e CI/CD
 .git
+.gitignore
+.github/
+
+# Variáveis de ambiente
 .env
 .env.*
+
+# Ambientes virtuais e cache Python
 venv/
 env/
 .venv/
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*.egg-info/
+build/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Testes e cobertura (não necessários na imagem do backend)
+tests/
+pytest.ini
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+test-results/
+
+# Bancos locais e backups
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+data/
+backups/
+*.bak
+
+# Frontend e Node
+frontend/
 node_modules/
 dist/
-frontend/node_modules/
-frontend/dist/
-frontend/build/
+coverage/
+
+# IDEs, logs e sistema operacional
 .vscode/
 .idea/
-npm-debug.log*
+logs/
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Documentação e metadados Docker
+README.md
+LICENSE
+docker-compose.yml
+Dockerfile
+.dockerignore
