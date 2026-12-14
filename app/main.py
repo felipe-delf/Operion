@@ -7,8 +7,9 @@ load_dotenv()
 from fastapi import Depends, FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.database import create_tables, get_db, SessionLocal
+from app.core.database import create_tables, engine, get_db, SessionLocal
 from app.core.security import get_password_hash, verify_password
+from app.core.telemetry import setup_telemetry
 
 from app.models.user import UserModel
 from app.models.user_group import UserGroupModel # Garante criação da tabela de grupos
@@ -216,6 +217,8 @@ app.include_router(agent_router,   prefix="/api")
 app.include_router(scripts_router, prefix="/api")
 app.include_router(plugins_router, prefix="/api")
 app.include_router(meshcentral_router, prefix="/api")
+
+setup_telemetry(app, engine=engine)
 
 
 @app.get("/")

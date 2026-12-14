@@ -8,6 +8,7 @@ from app.models.user import UserModel
 from app.models.execution_log import ExecutionLogModel
 from app.schemas.script_schema import ScriptCreate, ScriptResponse, ExecutionLogResponse, ExecutionLogPage
 from app.core.security import get_current_user
+from app.core.telemetry import capture_current_span_link
 from app.services.worker import run_script_task, run_store_scan, run_broadcast_task, ACTIVE_JOBS, OdbcWorker
 from app.models.audit import AuditRuleModel
 import uuid
@@ -207,6 +208,8 @@ def executar_script(
 
     print(f"📋 [LOG #{log.id}] '{log.usuario_email}' ({log.usuario_role}) → '{script.nome}' | Loja {loja_id} | Alvo: {alvo} | Params: {parametros}")
 
+    otel_links = capture_current_span_link()
+
     # Inicia the Worker em Background
     background_tasks.add_task(
         run_script_task,
@@ -217,7 +220,8 @@ def executar_script(
         loja_id     = loja_id,
         alvo        = alvo,
         parametros  = parametros,
-        log_id      = log.id   # ← passa o ID para atualizar o status ao finalizar
+        log_id      = log.id,   # ← passa o ID para atualizar o status ao finalizar
+        otel_links  = otel_links,
     )
 
     return {"status": "sucesso", "job_id": job_id, "message": "Script enviado para a fila."}
@@ -331,6 +335,8 @@ def executar_broadcast(
 
     print(f"🌍 [BROADCAST LOG #{log.id}] '{log.usuario_email}' → '{script.nome}' em {loja_log_id} ({len(lojas)} lojas) | Alvo: {alvo} | Job ID: {job_id}")
 
+    otel_links = capture_current_span_link()
+
     # 4. Dispara a task de broadcast
     background_tasks.add_task(
         run_broadcast_task,
@@ -341,7 +347,8 @@ def executar_broadcast(
         alvo        = alvo,
         parametros  = parametros,
         lojas       = lojas,
-        log_id      = log.id
+        log_id      = log.id,
+        otel_links  = otel_links,
     )
 
     return {"status": "sucesso", "job_id": job_id, "message": "Broadcast de script enviado para a fila."}

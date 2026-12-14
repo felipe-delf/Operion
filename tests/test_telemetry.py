@@ -1,0 +1,285 @@
+"""
+Testes para a camada de observabilidade OpenTelemetry (Fase 1 e Fase 2).
+Valida configuração, preservação de segurança (sem SQL bruto),
+propagação de contexto em ThreadPoolExecutor, Span Links e métricas.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.core import telemetry
+from app.services import wmi_scanner, worker
+
+
+def test_is_telemetry_enabled_env_values(monkeypatch):
+    monkeypatch.delenv("OTEL_ENABLED", raising=False)
+    assert telemetry.is_telemetry_enabled() is False
+
+    for val in ("true", "TRUE", "1", "yes", "on"):
+        monkeypatch.setenv("OTEL_ENABLED", val)
+        assert telemetry.is_telemetry_enabled() is True
+
+    for val in ("false", "0", "no", "off", ""):
+        monkeypatch.setenv("OTEL_ENABLED", val)
+        assert telemetry.is_telemetry_enabled() is False
+
+
+def test_parse_otlp_headers():
+    assert telemetry.parse_otlp_headers("") == {}
+    assert telemetry.parse_otlp_headers("invalid_no_equals") == {}
+    parsed = telemetry.parse_otlp_headers("Authorization=Bearer abc, X-Scope-OrgID = operion , =empty")
+    assert parsed == {
+        "Authorization": "Bearer abc",
+        "X-Scope-OrgID": "operion",
+    }
+
+
+def test_build_otlp_signal_endpoint():
+    assert telemetry.build_otlp_signal_endpoint("http://grafana:4318", "v1/traces") == "http://grafana:4318/v1/traces"
+    assert telemetry.build_otlp_signal_endpoint("http://grafana:4318/", "v1/metrics") == "http://grafana:4318/v1/metrics"
+    assert telemetry.build_otlp_signal_endpoint("http://grafana:4318/v1/traces", "v1/traces") == "http://grafana:4318/v1/traces"
+    assert telemetry.build_otlp_signal_endpoint("http://grafana:4318/v1/traces", "v1/metrics") == "http://grafana:4318/v1/metrics"
+
+
+def test_setup_telemetry_returns_false_when_disabled(monkeypatch):
+    monkeypatch.setenv("OTEL_ENABLED", "false")
+    monkeypatch.setattr(telemetry, "_telemetry_initialized", False)
+    fake_app = SimpleNamespace(version="2.0.0")
+    assert telemetry.setup_telemetry(fake_app, engine=None) is False
+
+
+@pytest.fixture()
+def otel_memory(monkeypatch):
+    """Configura TracerProvider e MeterProvider em memória isolados para os testes."""
+    if not telemetry.OTEL_AVAILABLE:
+        pytest.skip("Pacotes OpenTelemetry não instalados.")
+
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from app.api import agent as agent_api
+
+    span_exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(span_exporter))
+
+    metric_reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[metric_reader])
+
+    monkeypatch.setattr(worker, "_tracer", tracer_provider.get_tracer("operion.worker"))
+    monkeypatch.setattr(wmi_scanner, "_tracer", tracer_provider.get_tracer("operion.wmi_scanner"))
+    monkeypatch.setattr(agent_api, "_tracer", tracer_provider.get_tracer("operion.agent"))
+    monkeypatch.setattr(telemetry, "get_meter", lambda name="operion": meter_provider.get_meter(name))
+
+    yield span_exporter, metric_reader, tracer_provider
+
+    tracer_provider.shutdown()
+    meter_provider.shutdown()
+
+
+def _collect_metric_points(metric_reader) -> dict[str, list]:
+    data = metric_reader.get_metrics_data()
+    out: dict[str, list] = {}
+    if not data or not data.resource_metrics:
+        return out
+    for rm in data.resource_metrics:
+        for sm in rm.scope_metrics:
+            for metric in sm.metrics:
+                out[metric.name] = list(metric.data.data_points)
+    return out
+
+
+def test_odbc_execute_sql_spans_and_no_raw_sql_leaked(otel_memory, monkeypatch):
+    span_exporter, metric_reader, _ = otel_memory
+    odbc = worker.OdbcWorker()
+
+    # 1. Caminho de sucesso (mockando _is_reachable e pyodbc.connect)
+    monkeypatch.setattr(worker, "_is_reachable", lambda ip, timeout_seg=3.0: True)
+    fake_cursor = MagicMock()
+    fake_conn = MagicMock()
+    fake_conn.cursor.return_value = fake_cursor
+    monkeypatch.setattr(worker.pyodbc, "connect", lambda *a, **kw: fake_conn)
+
+    odbc.execute_sql("10.0.0.10", "LOJA", "UPDATE PARAM SET SEGREDO = '12345'")
+
+    # 2. Caminho offline
+    monkeypatch.setattr(worker, "_is_reachable", lambda ip, timeout_seg=3.0: False)
+    with pytest.raises(worker.WorkerExecutionError):
+        odbc.execute_sql("10.0.0.11", "PDV", "SELECT 1")
+
+    spans = span_exporter.get_finished_spans()
+    exec_spans = [s for s in spans if s.name == "odbc.execute_sql"]
+    assert len(exec_spans) == 2
+
+    ok_span, offline_span = exec_spans
+    assert ok_span.attributes["db.system"] == "mssql"
+    assert ok_span.attributes["db.name"] == "LOJA"
+    assert ok_span.attributes["net.peer.name"] == "10.0.0.10"
+    assert ok_span.attributes["odbc.outcome"] == "ok"
+    assert "db.statement" not in ok_span.attributes
+    assert "12345" not in str(ok_span.attributes)
+
+    assert offline_span.attributes["odbc.outcome"] == "offline"
+    assert offline_span.status.status_code.name == "ERROR"
+
+    metrics_map = _collect_metric_points(metric_reader)
+    assert "operion.odbc.duration" in metrics_map
+    assert "operion.odbc.errors" in metrics_map
+
+
+def test_run_script_task_and_broadcast_metrics_and_links(otel_memory, monkeypatch):
+    span_exporter, metric_reader, tracer_provider = otel_memory
+    from opentelemetry.trace import Link
+
+    monkeypatch.setattr(worker, "_atualizar_log_db", lambda log_id, status: None)
+    monkeypatch.setattr(worker.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        worker.OdbcWorker,
+        "get_store_info",
+        lambda self, loja_id: {
+            "ip_servidor": "10.1.0.1",
+            "pdvs": [{"caixa": 1, "ip": "10.1.0.11"}],
+        },
+    )
+
+    def fake_execute_sql(self, ip_alvo, base, sql, timeout=10):
+        if ip_alvo == "10.2.0.1":
+            raise worker.WorkerExecutionError("Máquina offline ou porta 1433 fechada: 10.2.0.1")
+
+    monkeypatch.setattr(worker.OdbcWorker, "execute_sql", fake_execute_sql)
+
+    # Captura um SpanContext válido para testar Link
+    http_tracer = tracer_provider.get_tracer("http.test")
+    with http_tracer.start_as_current_span("POST /api/execucoes/") as req_span:
+        links = [Link(req_span.get_span_context())]
+
+    worker.run_script_task(
+        job_id="job-1",
+        script_nome="Teste",
+        sql_servidor="SELECT 1",
+        sql_pdv="SELECT 1",
+        loja_id="1",
+        alvo="AMBOS",
+        parametros={},
+        otel_links=links,
+    )
+
+    # Broadcast com 1 loja ok e 1 loja offline
+    def fake_store_info(self, loja_id):
+        if str(loja_id) == "2":
+            return {"ip_servidor": "10.2.0.1", "pdvs": []}
+        return {"ip_servidor": "10.1.0.1", "pdvs": []}
+
+    monkeypatch.setattr(worker.OdbcWorker, "get_store_info", fake_store_info)
+    worker.run_broadcast_task(
+        job_id="job-bcast",
+        script_nome="Broadcast Teste",
+        sql_servidor="SELECT 1",
+        sql_pdv="",
+        alvo="SERVIDOR",
+        parametros={},
+        lojas=[{"id": 1, "nome": "Loja 1"}, {"id": 2, "nome": "Loja 2"}],
+        otel_links=links,
+    )
+
+    spans = span_exporter.get_finished_spans()
+    script_spans = [s for s in spans if s.name == "worker.run_script"]
+    assert len(script_spans) == 1
+    assert len(script_spans[0].links) == 1
+    assert script_spans[0].links[0].context.span_id == links[0].context.span_id
+
+    bcast_spans = [s for s in spans if s.name == "worker.broadcast"]
+    assert len(bcast_spans) == 1
+    assert bcast_spans[0].attributes["broadcast.total_sucesso"] == 1
+    assert bcast_spans[0].attributes["broadcast.total_offline"] == 1
+
+    metrics_map = _collect_metric_points(metric_reader)
+    assert "operion.jobs.duration" in metrics_map
+    assert "operion.jobs.active" in metrics_map
+    assert "operion.broadcast.store_outcomes" in metrics_map
+    outcomes = {dp.attributes["outcome"]: dp.value for dp in metrics_map["operion.broadcast.store_outcomes"]}
+    assert outcomes.get("sucesso") == 1
+    assert outcomes.get("offline") == 1
+
+
+def test_run_store_scan_preserves_threadpool_trace_hierarchy(otel_memory, monkeypatch):
+    span_exporter, metric_reader, _ = otel_memory
+
+    monkeypatch.setattr(
+        worker.OdbcWorker,
+        "get_store_info",
+        lambda self, loja_id: {
+            "ip_servidor": "10.5.0.1",
+            "pdvs": [{"caixa": 1, "ip": "10.5.0.11"}],
+        },
+    )
+
+    class FakeSock:
+        def settimeout(self, _t):
+            pass
+
+        def connect_ex(self, _addr):
+            return 0
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker.socket, "socket", lambda *a, **kw: FakeSock())
+    monkeypatch.setattr(worker.OdbcWorker, "execute_query", lambda self, ip, base, sql, timeout=3: "OK")
+
+    regra = SimpleNamespace(
+        nome="Regra Teste",
+        valor_esperado="OK",
+        valor_esperado_is_query=False,
+        tipo_alvo="AMBOS",
+        sql_query="SELECT 'OK'",
+        grupo=SimpleNamespace(nome="Grupo Teste", descricao="Desc"),
+    )
+
+    res = worker.run_store_scan(5, [regra])
+    assert res["servidor"]["status"] == "online"
+    assert len(res["pdvs"]) == 1
+
+    spans = span_exporter.get_finished_spans()
+    scan_span = next(s for s in spans if s.name == "audit.store_scan")
+    target_spans = [s for s in spans if s.name == "audit.check_target"]
+    rule_spans = [s for s in spans if s.name == "audit.rule"]
+
+    assert len(target_spans) == 2
+    assert len(rule_spans) == 2
+    # Garante que os spans criados dentro do ThreadPoolExecutor herdaram o trace_id do scan
+    for ts in target_spans:
+        assert ts.context.trace_id == scan_span.context.trace_id
+        assert ts.parent.span_id == scan_span.context.span_id
+
+    metrics_map = _collect_metric_points(metric_reader)
+    assert "operion.store_scan.duration" in metrics_map
+
+
+def test_pc_inventory_scan_spans(otel_memory, monkeypatch):
+    span_exporter, metric_reader, _ = otel_memory
+
+    monkeypatch.setattr(wmi_scanner, "_check_port", lambda ip, port=1433, timeout=1.5: False)
+
+    resultados = wmi_scanner.scan_store_pcs(
+        {"ip_servidor": "10.9.0.1", "pdvs": [{"caixa": 1, "ip": "10.9.0.11"}]},
+        loja_id=9,
+    )
+    assert len(resultados) == 2
+    assert all(r["status"] == "offline" for r in resultados)
+
+    spans = span_exporter.get_finished_spans()
+    store_span = next(s for s in spans if s.name == "pc_scan.store")
+    host_spans = [s for s in spans if s.name == "pc_scan.host"]
+    assert len(host_spans) == 2
+    for hs in host_spans:
+        assert hs.context.trace_id == store_span.context.trace_id
+        assert hs.parent.span_id == store_span.context.span_id
+
+    metrics_map = _collect_metric_points(metric_reader)
+    assert "operion.store_scan.duration" in metrics_map
