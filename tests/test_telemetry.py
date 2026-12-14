@@ -285,6 +285,83 @@ def test_pc_inventory_scan_spans(otel_memory, monkeypatch):
     assert "operion.store_scan.duration" in metrics_map
 
 
+def test_get_otlp_protocol_and_grpc_endpoint(monkeypatch):
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_INSECURE", raising=False)
+    assert telemetry.get_otlp_protocol() == "http/protobuf"
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "GRPC")
+    assert telemetry.get_otlp_protocol() == "grpc"
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    assert telemetry.get_otlp_protocol() == "http/protobuf"
+
+    assert telemetry.build_grpc_endpoint(None) == ("http://localhost:4317", True)
+    assert telemetry.build_grpc_endpoint("http://zabbix:4317/v1/traces") == ("http://zabbix:4317", True)
+    assert telemetry.build_grpc_endpoint("https://zabbix:4317/") == ("https://zabbix:4317", False)
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", "false")
+    assert telemetry.build_grpc_endpoint("http://zabbix:4317") == ("http://zabbix:4317", False)
+
+
+def test_setup_telemetry_uses_grpc_exporters(monkeypatch):
+    if not telemetry.OTEL_AVAILABLE:
+        pytest.skip("Pacotes OpenTelemetry não instalados.")
+
+    created = {"span": [], "metric": []}
+
+    class FakeGrpcSpanExporter:
+        def __init__(self, endpoint=None, headers=None, insecure=None):
+            created["span"].append({"endpoint": endpoint, "headers": headers, "insecure": insecure})
+
+        def export(self, spans):
+            return None
+
+        def shutdown(self):
+            return None
+
+        def force_flush(self, timeout_millis=30000):
+            return True
+
+    class FakeGrpcMetricExporter:
+        def __init__(self, endpoint=None, headers=None, insecure=None):
+            created["metric"].append({"endpoint": endpoint, "headers": headers, "insecure": insecure})
+            self._preferred_temporality = {}
+            self._preferred_aggregation = {}
+
+        def export(self, metrics_data, timeout_millis=10000, **kwargs):
+            return None
+
+        def shutdown(self, timeout_millis=30000, **kwargs):
+            return None
+
+        def force_flush(self, timeout_millis=10000):
+            return True
+
+    monkeypatch.setattr(telemetry, "_telemetry_initialized", False)
+    monkeypatch.setattr(telemetry, "OTEL_GRPC_AVAILABLE", True)
+    monkeypatch.setattr(telemetry, "OTLPGrpcSpanExporter", FakeGrpcSpanExporter)
+    monkeypatch.setattr(telemetry, "OTLPGrpcMetricExporter", FakeGrpcMetricExporter)
+    monkeypatch.setattr(telemetry.FastAPIInstrumentor, "instrument_app", lambda *a, **kw: None)
+    monkeypatch.setattr(telemetry.HTTPXClientInstrumentor, "instrument", lambda *a, **kw: None)
+    monkeypatch.setattr(telemetry.LoggingInstrumentor, "instrument", lambda *a, **kw: None)
+    monkeypatch.setattr(telemetry.trace, "set_tracer_provider", lambda *a, **kw: None)
+    monkeypatch.setattr(telemetry.metrics, "set_meter_provider", lambda *a, **kw: None)
+
+    monkeypatch.setenv("OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://zabbix:4317")
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_INSECURE", raising=False)
+
+    try:
+        ok = telemetry.setup_telemetry(SimpleNamespace(version="2.0.0"), engine=None)
+        assert ok is True
+        assert created["span"] == [{"endpoint": "http://zabbix:4317", "headers": None, "insecure": True}]
+        assert created["metric"] == [{"endpoint": "http://zabbix:4317", "headers": None, "insecure": True}]
+    finally:
+        telemetry.shutdown_telemetry()
+
+
 def test_run_store_scan_reuses_single_retaguarda_connection(monkeypatch):
     connect_calls = {"count": 0}
 
