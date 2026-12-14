@@ -13,6 +13,7 @@ cryptography
 websocket-client
 websockets
 httpx
+greenlet
 
 # Observabilidade (OpenTelemetry)
 opentelemetry-api
