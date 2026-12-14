@@ -3,8 +3,10 @@ import base64
 from collections import OrderedDict
 import json
 import logging
+import os
 import re
 import ssl
+import threading
 import time
 from typing import Literal, Optional
 from urllib.parse import urlencode, urlparse
@@ -47,6 +49,25 @@ from app.services.meshcentral import (
 
 router = APIRouter()
 logger = logging.getLogger("operion.meshcentral")
+
+_sync_lock = threading.Lock()
+_last_sync_at: float = 0.0
+_last_sync_result: Optional[dict] = None
+
+
+def _get_sync_cooldown_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("MESHCENTRAL_SYNC_COOLDOWN_SECONDS", "120").strip()))
+    except (TypeError, ValueError):
+        return 120.0
+
+
+def reset_meshcentral_sync_cooldown() -> None:
+    """Reinicia o estado de cooldown do sync MeshCentral (uso em testes)."""
+    global _last_sync_at, _last_sync_result
+    with _sync_lock:
+        _last_sync_at = 0.0
+        _last_sync_result = None
 
 _MODE_PERMISSION_MAP = {
     "desktop": "MESHCENTRAL_DESKTOP",
@@ -242,10 +263,12 @@ def obter_dispositivo_meshcentral(
 
 @router.post("/meshcentral/sync", tags=["MeshCentral"])
 def sincronizar_dispositivos_meshcentral(
+    force: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
     """Sincroniza grupos LOJA_NUMERO e dispositivos do MeshCentral sem alterar grupos existentes."""
+    global _last_sync_at, _last_sync_result
     perms = get_user_effective_permissions(current_user, db)
     if not is_admin_user(current_user) and "MESHCENTRAL_CLASSIFICAR" not in perms:
         raise HTTPException(
@@ -253,7 +276,19 @@ def sincronizar_dispositivos_meshcentral(
             detail="Acesso negado. Apenas administradores ou usuários autorizados podem sincronizar dispositivos.",
         )
     try:
-        return sync_meshcentral_devices(db)
+        with _sync_lock:
+            cooldown = _get_sync_cooldown_seconds()
+            if (
+                not force
+                and cooldown > 0
+                and _last_sync_result is not None
+                and (time.monotonic() - _last_sync_at) < cooldown
+            ):
+                return {**_last_sync_result, "cached": True}
+            result = sync_meshcentral_devices(db)
+            _last_sync_result = dict(result)
+            _last_sync_at = time.monotonic()
+            return result
     except MeshCentralConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

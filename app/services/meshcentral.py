@@ -1040,10 +1040,12 @@ def sync_meshcentral_devices(db) -> dict:
     existing_by_node_id = {
         d.node_id: d for d in db.query(MeshDeviceModel).all()
     }
+    updates: list[dict] = []
+    new_devices: list[MeshDeviceModel] = []
 
     for node in nodes_list:
         node_id = node.get("_id")
-        if not node_id:
+        if not node_id or node_id in seen_node_ids:
             continue
         mesh = meshes_by_id.get(node.get("meshid"), {})
         group_name = (mesh.get("name") or "").strip()
@@ -1060,19 +1062,25 @@ def sync_meshcentral_devices(db) -> dict:
 
         existing = existing_by_node_id.get(node_id)
         if existing:
-            existing.group_name = group_name
-            existing.loja_id = loja_id
-            existing.name = name
-            existing.tipo = classify_mesh_device(name, os_version, existing.tipo)
-            if existing.caixa_id is None:
-                existing.caixa_id = extract_device_number(name)
-            existing.ip = ip or existing.ip
-            existing.online = online
-            if online:
-                existing.last_seen = now
-            existing.synced_at = now
-            if os_version:
-                existing.os_version = os_version
+            updates.append(
+                {
+                    "id": existing.id,
+                    "group_name": group_name,
+                    "loja_id": loja_id,
+                    "name": name,
+                    "tipo": classify_mesh_device(name, os_version, existing.tipo),
+                    "caixa_id": (
+                        existing.caixa_id
+                        if existing.caixa_id is not None
+                        else extract_device_number(name)
+                    ),
+                    "ip": ip or existing.ip,
+                    "online": online,
+                    "last_seen": now if online else existing.last_seen,
+                    "synced_at": now,
+                    "os_version": os_version if os_version else existing.os_version,
+                }
+            )
         else:
             device = MeshDeviceModel(
                 node_id=node_id,
@@ -1087,9 +1095,14 @@ def sync_meshcentral_devices(db) -> dict:
                 synced_at=now,
                 os_version=os_version,
             )
-            db.add(device)
+            new_devices.append(device)
             existing_by_node_id[node_id] = device
         synced_count += 1
+
+    if updates:
+        db.bulk_update_mappings(MeshDeviceModel, updates)
+    if new_devices:
+        db.add_all(new_devices)
 
     if got_nodes and seen_node_ids:
         db.query(MeshDeviceModel).filter(

@@ -200,7 +200,7 @@ export default function Plugins() {
 
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`${API}/api/meshcentral/sync`, {
+      const res = await fetch(`${API}/api/meshcentral/sync?force=true`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
