@@ -13,8 +13,12 @@ from typing import Any
 try:
     from opentelemetry import context as otel_context
     from opentelemetry import metrics, trace
-    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
+        OTLPMetricExporter as OTLPHttpMetricExporter,
+    )
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+        OTLPSpanExporter as OTLPHttpSpanExporter,
+    )
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
     from opentelemetry.instrumentation.logging import LoggingInstrumentor
@@ -36,6 +40,22 @@ except ImportError:  # pragma: no cover - fallback defensivo caso pacotes OTel n
     Link = None
     Status = None
     StatusCode = None
+    OTLPHttpMetricExporter = None
+    OTLPHttpSpanExporter = None
+
+try:
+    from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (
+        OTLPMetricExporter as OTLPGrpcMetricExporter,
+    )
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
+        OTLPSpanExporter as OTLPGrpcSpanExporter,
+    )
+
+    OTEL_GRPC_AVAILABLE = True
+except ImportError:  # pragma: no cover - fallback caso pacote gRPC não esteja instalado
+    OTEL_GRPC_AVAILABLE = False
+    OTLPGrpcSpanExporter = None
+    OTLPGrpcMetricExporter = None
 
 
 _TRUTHY_VALUES = {"1", "true", "yes", "on"}
@@ -109,6 +129,34 @@ def parse_otlp_headers(raw: str | None) -> dict[str, str]:
     return headers
 
 
+def get_otlp_protocol() -> str:
+    """Retorna o protocolo OTLP configurado ('grpc' ou 'http/protobuf')."""
+    raw = os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf").strip().lower()
+    if raw == "grpc":
+        return "grpc"
+    return "http/protobuf"
+
+
+def build_grpc_endpoint(base_endpoint: str | None) -> tuple[str, bool]:
+    """
+    Normaliza o endpoint OTLP/gRPC (ex: Zabbix 8.0 Proxy na porta 4317)
+    e retorna (endpoint, insecure).
+    """
+    clean = (base_endpoint or "http://localhost:4317").strip().rstrip("/")
+    if not clean:
+        clean = "http://localhost:4317"
+    for known_suffix in ("/v1/traces", "/v1/metrics", "/v1/logs"):
+        if clean.endswith(known_suffix):
+            clean = clean[: -len(known_suffix)].rstrip("/")
+            break
+    raw_insecure = os.getenv("OTEL_EXPORTER_OTLP_INSECURE", "").strip().lower()
+    if raw_insecure:
+        insecure = raw_insecure in _TRUTHY_VALUES
+    else:
+        insecure = not clean.lower().startswith("https://")
+    return clean, insecure
+
+
 def build_otlp_signal_endpoint(base_endpoint: str | None, signal_path: str) -> str:
     """
     Normaliza o endpoint OTLP/HTTP para o sinal especificado (ex: 'v1/traces', 'v1/metrics'),
@@ -155,11 +203,34 @@ def setup_telemetry(app: Any, engine: Any = None) -> bool:
 
     service_name = os.getenv("OTEL_SERVICE_NAME", "operion-backend").strip() or "operion-backend"
     environment = os.getenv("OTEL_ENVIRONMENT", "production").strip() or "production"
-    base_endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+    protocol = get_otlp_protocol()
+    default_endpoint = "http://localhost:4317" if protocol == "grpc" else "http://localhost:4318"
+    base_endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", default_endpoint)
     headers = parse_otlp_headers(os.getenv("OTEL_EXPORTER_OTLP_HEADERS", ""))
     sampler_ratio = _parse_sampler_ratio(os.getenv("OTEL_TRACES_SAMPLER_ARG", "1.0"))
     interval_ms = _parse_export_interval_ms(os.getenv("OTEL_METRICS_EXPORT_INTERVAL_MS", "30000"))
     excluded_urls = os.getenv("OTEL_EXCLUDED_URLS", _DEFAULT_EXCLUDED_URLS).strip()
+
+    if protocol == "grpc":
+        if not OTEL_GRPC_AVAILABLE or OTLPGrpcSpanExporter is None or OTLPGrpcMetricExporter is None:
+            print("[AVISO] [OTEL] OTEL_EXPORTER_OTLP_PROTOCOL=grpc, mas opentelemetry-exporter-otlp-proto-grpc não está instalado.")
+            return False
+        grpc_endpoint, insecure = build_grpc_endpoint(base_endpoint)
+        span_exporter = OTLPGrpcSpanExporter(
+            endpoint=grpc_endpoint,
+            headers=headers or None,
+            insecure=insecure,
+        )
+        metric_exporter = OTLPGrpcMetricExporter(
+            endpoint=grpc_endpoint,
+            headers=headers or None,
+            insecure=insecure,
+        )
+    else:
+        traces_endpoint = build_otlp_signal_endpoint(base_endpoint, "v1/traces")
+        metrics_endpoint = build_otlp_signal_endpoint(base_endpoint, "v1/metrics")
+        span_exporter = OTLPHttpSpanExporter(endpoint=traces_endpoint, headers=headers or None)
+        metric_exporter = OTLPHttpMetricExporter(endpoint=metrics_endpoint, headers=headers or None)
 
     resource = Resource.create(
         {
@@ -169,18 +240,13 @@ def setup_telemetry(app: Any, engine: Any = None) -> bool:
         }
     )
 
-    traces_endpoint = build_otlp_signal_endpoint(base_endpoint, "v1/traces")
-    metrics_endpoint = build_otlp_signal_endpoint(base_endpoint, "v1/metrics")
-
     sampler = ParentBased(TraceIdRatioBased(sampler_ratio))
     _tracer_provider = TracerProvider(resource=resource, sampler=sampler)
-    _tracer_provider.add_span_processor(
-        BatchSpanProcessor(OTLPSpanExporter(endpoint=traces_endpoint, headers=headers or None))
-    )
+    _tracer_provider.add_span_processor(BatchSpanProcessor(span_exporter))
     trace.set_tracer_provider(_tracer_provider)
 
     metric_reader = PeriodicExportingMetricReader(
-        OTLPMetricExporter(endpoint=metrics_endpoint, headers=headers or None),
+        metric_exporter,
         export_interval_millis=interval_ms,
     )
     _meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
