@@ -457,13 +457,14 @@ export default function StoreMonitor() {
     fetchMeshDevices();
   }, [id, fetchAuditStatus, fetchMeshDevices]);
 
-  // ── Auto-scan: dispara ao abrir e repete a cada 30s ──
+  // ── Auto-scan: dispara ao abrir e repete a cada 90s (pausa com aba oculta) ──
   useEffect(() => {
     handleWmiScan(); // Scan imediato ao entrar
 
     autoScanIntervalRef.current = setInterval(() => {
-      handleWmiScan(); // Repetição a cada 30s
-    }, 30000);
+      if (document.hidden) return;
+      handleWmiScan(); // Repetição a cada 90s
+    }, 90000);
 
     // Cleanup: para tudo ao sair da tela
     return () => {

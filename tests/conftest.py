@@ -9,6 +9,7 @@ import os
 # conexão com o MariaDB do .env durante a execução dos testes.
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["OTEL_ENABLED"] = "false"
+os.environ["MESHCENTRAL_SYNC_COOLDOWN_SECONDS"] = "0"
 
 import pytest
 from fastapi.testclient import TestClient

@@ -283,3 +283,141 @@ def test_pc_inventory_scan_spans(otel_memory, monkeypatch):
 
     metrics_map = _collect_metric_points(metric_reader)
     assert "operion.store_scan.duration" in metrics_map
+
+
+def test_run_store_scan_reuses_single_retaguarda_connection(monkeypatch):
+    connect_calls = {"count": 0}
+
+    class FakeCursor:
+        def execute(self, sql):
+            self.sql = sql
+
+        def fetchone(self):
+            return ("OK",)
+
+        def close(self):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self):
+            pass
+
+    def fake_connect_retaguarda(self, query_timeout=10):
+        connect_calls["count"] += 1
+        return FakeConn()
+
+    class FakeSock:
+        def settimeout(self, _t):
+            pass
+
+        def connect_ex(self, _addr):
+            return 0
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker.OdbcWorker, "connect_retaguarda", fake_connect_retaguarda)
+    monkeypatch.setattr(
+        worker.OdbcWorker,
+        "get_store_info",
+        lambda self, loja_id: {"ip_servidor": "10.5.0.1", "pdvs": []},
+    )
+    monkeypatch.setattr(worker.socket, "socket", lambda *a, **kw: FakeSock())
+    monkeypatch.setattr(worker.OdbcWorker, "execute_query", lambda self, ip, base, sql, timeout=3: "OK")
+
+    regras = [
+        SimpleNamespace(
+            nome=f"Regra {i}",
+            valor_esperado="SELECT 'OK'",
+            valor_esperado_is_query=True,
+            tipo_alvo="SERVIDOR",
+            sql_query="SELECT 'OK'",
+            grupo=SimpleNamespace(nome=f"Grupo {i}", descricao="Desc"),
+        )
+        for i in range(3)
+    ]
+
+    res = worker.run_store_scan(12, regras)
+    assert res["servidor"]["status"] == "online"
+    assert connect_calls["count"] == 1
+
+
+def test_get_store_info_uses_ttl_cache(monkeypatch):
+    worker.clear_store_info_cache()
+    monkeypatch.setenv("STORE_INFO_CACHE_TTL_SECONDS", "120")
+    connect_calls = {"count": 0}
+
+    class FakeCursor:
+        def __init__(self):
+            self._mode = None
+
+        def execute(self, sql):
+            self._mode = "pdvs" if "LOJAS_PDV" in sql else "loja"
+
+        def fetchone(self):
+            return ("10.10.10.40",)
+
+        def fetchall(self):
+            return [(1, "10.10.10.20")]
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self):
+            pass
+
+    def fake_connect(self, query_timeout=10):
+        connect_calls["count"] += 1
+        return FakeConn()
+
+    monkeypatch.setattr(worker.OdbcWorker, "connect_retaguarda", fake_connect)
+
+    try:
+        odbc = worker.OdbcWorker()
+        first = odbc.get_store_info(10)
+        second = odbc.get_store_info(10)
+        assert first == second
+        assert connect_calls["count"] == 1
+
+        worker.clear_store_info_cache()
+        odbc.get_store_info(10)
+        assert connect_calls["count"] == 2
+    finally:
+        worker.clear_store_info_cache()
+
+
+def test_meshcentral_sync_cooldown_and_force(client, admin_token, monkeypatch):
+    from app.api import meshcentral as meshcentral_api
+
+    meshcentral_api.reset_meshcentral_sync_cooldown()
+    monkeypatch.setenv("MESHCENTRAL_SYNC_COOLDOWN_SECONDS", "60")
+    sync_calls = {"count": 0}
+
+    def fake_sync(db):
+        sync_calls["count"] += 1
+        return {"synced": 5, "lojas": [1], "users_synced": 1}
+
+    monkeypatch.setattr(meshcentral_api, "sync_meshcentral_devices", fake_sync)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    try:
+        r1 = client.post("/api/meshcentral/sync", headers=headers)
+        assert r1.status_code == 200
+        assert r1.json().get("cached") is None
+        assert sync_calls["count"] == 1
+
+        r2 = client.post("/api/meshcentral/sync", headers=headers)
+        assert r2.status_code == 200
+        assert r2.json().get("cached") is True
+        assert sync_calls["count"] == 1
+
+        r3 = client.post("/api/meshcentral/sync?force=true", headers=headers)
+        assert r3.status_code == 200
+        assert r3.json().get("cached") is None
+        assert sync_calls["count"] == 2
+    finally:
+        meshcentral_api.reset_meshcentral_sync_cooldown()

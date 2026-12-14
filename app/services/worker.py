@@ -1,5 +1,8 @@
+import inspect
+import os
 import pyodbc
 import concurrent.futures
+import threading
 import time
 import socket
 import re
@@ -24,6 +27,22 @@ _tracer = get_tracer("operion.worker")
 pyodbc.pooling = False
 
 ACTIVE_JOBS = {}
+
+_store_info_cache: dict[int | str, tuple[float, dict]] = {}
+_store_info_cache_lock = threading.Lock()
+
+
+def _get_store_info_cache_ttl() -> float:
+    try:
+        return max(0.0, float(os.getenv("STORE_INFO_CACHE_TTL_SECONDS", "120").strip()))
+    except (TypeError, ValueError):
+        return 120.0
+
+
+def clear_store_info_cache() -> None:
+    """Limpa o cache em memória de get_store_info (uso em testes)."""
+    with _store_info_cache_lock:
+        _store_info_cache.clear()
 
 class WorkerExecutionError(Exception):
     pass
@@ -133,6 +152,22 @@ class OdbcWorker:
                 )
 
     def get_store_info(self, loja_id):
+        try:
+            cache_key: int | str = int(loja_id)
+        except (TypeError, ValueError):
+            cache_key = str(loja_id)
+
+        ttl = _get_store_info_cache_ttl()
+        if ttl > 0:
+            with _store_info_cache_lock:
+                cached = _store_info_cache.get(cache_key)
+                if cached and (time.monotonic() - cached[0]) < ttl:
+                    val = cached[1]
+                    return {
+                        "ip_servidor": val["ip_servidor"],
+                        "pdvs": [dict(p) for p in val["pdvs"]],
+                    }
+
         print(f"[BUSCA] [WORKER] Buscando dados da loja {loja_id} na Retaguarda...")
         t0 = time.perf_counter()
         outcome = "ok"
@@ -158,7 +193,14 @@ class OdbcWorker:
 
                 span.set_attribute("store.pdv_count", len(pdvs))
                 print(f"[OK] [WORKER] Dados da loja {loja_id} encontrados. Servidor: {ip_servidor}, PDVs: {len(pdvs)}")
-                return {"ip_servidor": ip_servidor, "pdvs": pdvs}
+                result = {"ip_servidor": ip_servidor, "pdvs": pdvs}
+                if ttl > 0:
+                    with _store_info_cache_lock:
+                        _store_info_cache[cache_key] = (
+                            time.monotonic(),
+                            {"ip_servidor": ip_servidor, "pdvs": [dict(p) for p in pdvs]},
+                        )
+                return result
             except Exception as e:
                 outcome = "sql_error"
                 set_span_error(span, e)
@@ -172,6 +214,40 @@ class OdbcWorker:
                 record_odbc_operation(
                     "get_store_info",
                     self.retaguarda_db,
+                    (time.perf_counter() - t0) * 1000.0,
+                    outcome,
+                )
+
+    def connect_target(self, ip_alvo, base, timeout=3):
+        """Abre uma conexão ODBC reutilizável com um servidor ou PDV de loja."""
+        t0 = time.perf_counter()
+        outcome = "ok"
+        with _tracer.start_as_current_span("odbc.target.connect") as span:
+            span.set_attribute("db.system", "mssql")
+            span.set_attribute("db.name", str(base))
+            span.set_attribute("net.peer.name", str(ip_alvo))
+            try:
+                conn_str = _build_connection_string(
+                    ip_alvo,
+                    base,
+                    self.lojas_uid,
+                    self.lojas_pwd,
+                    timeout=timeout,
+                )
+                conn = pyodbc.connect(conn_str, timeout=timeout)
+                try:
+                    conn.timeout = timeout
+                except AttributeError:
+                    pass
+                return conn
+            except Exception as e:
+                outcome = "connect_error"
+                set_span_error(span, e)
+                raise WorkerExecutionError(str(e))
+            finally:
+                record_odbc_operation(
+                    "connect",
+                    str(base),
                     (time.perf_counter() - t0) * 1000.0,
                     outcome,
                 )
@@ -245,6 +321,8 @@ class OdbcWorker:
                     outcome = "sql_error"
                     print(f"[ERRO] [WORKER] Erro SQL em {ip_alvo}: {e}")
                     raise WorkerExecutionError(str(e))
+                finally:
+                    executor.shutdown(wait=False)
             except Exception as exc:
                 if outcome == "ok":
                     outcome = "sql_error"
@@ -261,9 +339,44 @@ class OdbcWorker:
                     outcome,
                 )
 
-    def execute_query(self, ip_alvo, base, sql, timeout=3):
+    def execute_query(self, ip_alvo, base, sql, timeout=3, conn=None):
         t0 = time.perf_counter()
         outcome = "ok"
+
+        if conn is not None:
+            with _tracer.start_as_current_span("odbc.execute_query") as span:
+                span.set_attribute("db.system", "mssql")
+                span.set_attribute("db.name", str(base))
+                span.set_attribute("net.peer.name", str(ip_alvo))
+                span.set_attribute("odbc.timeout_s", timeout)
+                cursor = None
+                try:
+                    try:
+                        conn.timeout = timeout
+                    except AttributeError:
+                        pass
+                    cursor = conn.cursor()
+                    cursor.execute(sql)
+                    row = cursor.fetchone()
+                    span.set_attribute("odbc.outcome", "ok")
+                    return str(row[0]) if row else ""
+                except Exception as e:
+                    outcome = "sql_error"
+                    span.set_attribute("odbc.outcome", outcome)
+                    set_span_error(span, e)
+                    raise WorkerExecutionError(str(e))
+                finally:
+                    if cursor is not None:
+                        try:
+                            cursor.close()
+                        except Exception:
+                            pass
+                    record_odbc_operation(
+                        "execute_query",
+                        str(base),
+                        (time.perf_counter() - t0) * 1000.0,
+                        outcome,
+                    )
 
         def _connect_and_run():
             conn_str = _build_connection_string(
@@ -273,15 +386,15 @@ class OdbcWorker:
                 self.lojas_pwd,
                 timeout=timeout
             )
-            conn = pyodbc.connect(conn_str, timeout=timeout)
+            local_conn = pyodbc.connect(conn_str, timeout=timeout)
             try:
-                cursor = conn.cursor()
+                cursor = local_conn.cursor()
                 cursor.execute(sql)
                 row = cursor.fetchone()
                 return str(row[0]) if row else ""
             finally:
                 try:
-                    conn.close()
+                    local_conn.close()
                 except Exception:
                     pass
 
@@ -307,6 +420,7 @@ class OdbcWorker:
                 set_span_error(span, e)
                 raise WorkerExecutionError(str(e))
             finally:
+                executor.shutdown(wait=False)
                 record_odbc_operation(
                     "execute_query",
                     str(base),
@@ -678,31 +792,52 @@ def run_store_scan(loja_id: int, regras: list):
             worker = OdbcWorker()
             store_info = worker.get_store_info(loja_id)
 
-            # Pre-processa o "Valor Esperado" de todas as regras
+            # Pre-processa o "Valor Esperado" de todas as regras reutilizando 1 conexão na Retaguarda
             regras_processadas = []
             with _tracer.start_as_current_span("audit.pre_process_retaguarda") as pre_span:
-                for regra in regras:
-                    esperado = regra.valor_esperado.strip()
-                    if getattr(regra, "valor_esperado_is_query", False) or esperado.upper().startswith("SELECT"):
-                        sql_ret = esperado.replace("{loja_id}", str(loja_id)).replace("{loja}", str(loja_id))
-                        try:
-                            conn = worker.connect_retaguarda()
-                            cursor = conn.cursor()
-                            cursor.execute(sql_ret)
-                            row = cursor.fetchone()
-                            conn.close()
-                            esperado = str(row[0]).strip() if row else "VAZIO_NA_RETAGUARDA"
-                        except Exception:
-                            esperado = "ERRO_SQL_RETAGUARDA"
+                ret_conn = None
+                try:
+                    for regra in regras:
+                        esperado = regra.valor_esperado.strip()
+                        if getattr(regra, "valor_esperado_is_query", False) or esperado.upper().startswith("SELECT"):
+                            sql_ret = esperado.replace("{loja_id}", str(loja_id)).replace("{loja}", str(loja_id))
+                            cursor = None
+                            try:
+                                if ret_conn is None:
+                                    ret_conn = worker.connect_retaguarda()
+                                cursor = ret_conn.cursor()
+                                cursor.execute(sql_ret)
+                                row = cursor.fetchone()
+                                esperado = str(row[0]).strip() if row else "VAZIO_NA_RETAGUARDA"
+                            except Exception:
+                                if ret_conn is not None:
+                                    try:
+                                        ret_conn.close()
+                                    except Exception:
+                                        pass
+                                    ret_conn = None
+                                esperado = "ERRO_SQL_RETAGUARDA"
+                            finally:
+                                if cursor is not None:
+                                    try:
+                                        cursor.close()
+                                    except Exception:
+                                        pass
 
-                    regras_processadas.append({
-                        "grupo_nome": regra.grupo.nome if regra.grupo else regra.nome,
-                        "grupo_descricao": regra.grupo.descricao if regra.grupo and regra.grupo.descricao else "Verificação de parametrização.",
-                        "regra_nome": regra.nome,
-                        "tipo_alvo": regra.tipo_alvo,
-                        "sql_query": regra.sql_query,
-                        "valor_esperado": esperado
-                    })
+                        regras_processadas.append({
+                            "grupo_nome": regra.grupo.nome if regra.grupo else regra.nome,
+                            "grupo_descricao": regra.grupo.descricao if regra.grupo and regra.grupo.descricao else "Verificação de parametrização.",
+                            "regra_nome": regra.nome,
+                            "tipo_alvo": regra.tipo_alvo,
+                            "sql_query": regra.sql_query,
+                            "valor_esperado": esperado
+                        })
+                finally:
+                    if ret_conn is not None:
+                        try:
+                            ret_conn.close()
+                        except Exception:
+                            pass
                 pre_span.set_attribute("audit.processed_rules_count", len(regras_processadas))
 
             resultado = {
@@ -740,65 +875,87 @@ def run_store_scan(loja_id: int, regras: list):
                         target_span.set_attribute("target.status", "offline")
                         return {"ip": ip, "caixa": caixa_id, "status": "offline", "parametros": [], "erros": []}
 
+                    use_shared_conn = "conn" in inspect.signature(worker.execute_query).parameters
+                    target_conn = None
+                    if use_shared_conn:
+                        try:
+                            target_conn = worker.connect_target(ip, base, timeout=3)
+                        except Exception:
+                            target_span.set_attribute("target.status", "offline")
+                            return {"ip": ip, "caixa": caixa_id, "status": "offline", "parametros": [], "erros": []}
+
                     try:
-                        worker.execute_query(ip, base, "SELECT 1", timeout=3)
-                    except Exception:
-                        target_span.set_attribute("target.status", "offline")
-                        return {"ip": ip, "caixa": caixa_id, "status": "offline", "parametros": [], "erros": []}
+                        try:
+                            if use_shared_conn:
+                                worker.execute_query(ip, base, "SELECT 1", timeout=3, conn=target_conn)
+                            else:
+                                worker.execute_query(ip, base, "SELECT 1", timeout=3)
+                        except Exception:
+                            target_span.set_attribute("target.status", "offline")
+                            return {"ip": ip, "caixa": caixa_id, "status": "offline", "parametros": [], "erros": []}
 
-                    target_span.set_attribute("target.status", "online")
+                        target_span.set_attribute("target.status", "online")
 
-                    # Agrupar regras por nome do grupo para consolidar em uma unica TAG
-                    regras_agrupadas = {}
-                    for regra in regras_processadas:
-                        if regra["tipo_alvo"] in [tipo_alvo_req, "AMBOS"]:
-                            nome_g = regra["grupo_nome"]
-                            if nome_g not in regras_agrupadas:
-                                regras_agrupadas[nome_g] = {"descricao": regra["grupo_descricao"], "regras": []}
-                            regras_agrupadas[nome_g]["regras"].append(regra)
+                        # Agrupar regras por nome do grupo para consolidar em uma unica TAG
+                        regras_agrupadas = {}
+                        for regra in regras_processadas:
+                            if regra["tipo_alvo"] in [tipo_alvo_req, "AMBOS"]:
+                                nome_g = regra["grupo_nome"]
+                                if nome_g not in regras_agrupadas:
+                                    regras_agrupadas[nome_g] = {"descricao": regra["grupo_descricao"], "regras": []}
+                                regras_agrupadas[nome_g]["regras"].append(regra)
 
-                    for nome_grupo, data_grupo in regras_agrupadas.items():
-                        regras_ok = []
-                        regras_erro = []
+                        for nome_grupo, data_grupo in regras_agrupadas.items():
+                            regras_ok = []
+                            regras_erro = []
 
-                        for regra in data_grupo["regras"]:
-                            with _tracer.start_as_current_span("audit.rule") as rule_span:
-                                rule_span.set_attribute("audit.rule_name", str(regra["regra_nome"]))
-                                rule_span.set_attribute("audit.group_name", str(nome_grupo))
-                                try:
-                                    res = worker.execute_query(ip, base, regra["sql_query"], timeout=3)
-                                    res_stripped = res.strip()
-                                    passed = res_stripped.upper() == regra["valor_esperado"].upper()
-                                    rule_span.set_attribute("audit.passed", passed)
-                                    if passed:
-                                        regras_ok.append(regra)
-                                    else:
-                                        regras_erro.append((regra, f"Retornou: {res_stripped}"))
-                                except Exception as e:
-                                    rule_span.set_attribute("audit.passed", False)
-                                    set_span_error(rule_span, e)
-                                    regras_erro.append((regra, "Erro na Query SQL"))
+                            for regra in data_grupo["regras"]:
+                                with _tracer.start_as_current_span("audit.rule") as rule_span:
+                                    rule_span.set_attribute("audit.rule_name", str(regra["regra_nome"]))
+                                    rule_span.set_attribute("audit.group_name", str(nome_grupo))
+                                    try:
+                                        if use_shared_conn:
+                                            res = worker.execute_query(ip, base, regra["sql_query"], timeout=3, conn=target_conn)
+                                        else:
+                                            res = worker.execute_query(ip, base, regra["sql_query"], timeout=3)
+                                        res_stripped = res.strip()
+                                        passed = res_stripped.upper() == regra["valor_esperado"].upper()
+                                        rule_span.set_attribute("audit.passed", passed)
+                                        if passed:
+                                            regras_ok.append(regra)
+                                        else:
+                                            regras_erro.append((regra, f"Retornou: {res_stripped}"))
+                                    except Exception as e:
+                                        rule_span.set_attribute("audit.passed", False)
+                                        set_span_error(rule_span, e)
+                                        regras_erro.append((regra, "Erro na Query SQL"))
 
-                        if not regras_erro:
-                            # Todas as regras do grupo passaram
-                            tooltip_lines = [f"Objetivo: {data_grupo['descricao']}\n", "Regras analisadas:"]
-                            for regra in regras_ok:
-                                tooltip_lines.append(f"• {regra['regra_nome']} (Esp: {regra['valor_esperado']})")
-                            tooltip = "\n".join(tooltip_lines)
-                            parametros_ok.append({"nome": nome_grupo, "tooltip": f"Validações OK:\n{tooltip}"})
-                        else:
-                            # Pelo menos uma regra falhou
-                            tooltip_lines = [f"Objetivo: {data_grupo['descricao']}\n", "Parâmetro(s) incorreto(s):"]
-                            erros_do_grupo = []
-                            for regra, erro_msg in regras_erro:
-                                tooltip_lines.append(f"• {regra['regra_nome']} -> {erro_msg} (Esperado: {regra['valor_esperado']})")
-                                erros_do_grupo.append(erro_msg)
+                            if not regras_erro:
+                                # Todas as regras do grupo passaram
+                                tooltip_lines = [f"Objetivo: {data_grupo['descricao']}\n", "Regras analisadas:"]
+                                for regra in regras_ok:
+                                    tooltip_lines.append(f"• {regra['regra_nome']} (Esp: {regra['valor_esperado']})")
+                                tooltip = "\n".join(tooltip_lines)
+                                parametros_ok.append({"nome": nome_grupo, "tooltip": f"Validações OK:\n{tooltip}"})
+                            else:
+                                # Pelo menos uma regra falhou
+                                tooltip_lines = [f"Objetivo: {data_grupo['descricao']}\n", "Parâmetro(s) incorreto(s):"]
+                                erros_do_grupo = []
+                                for regra, erro_msg in regras_erro:
+                                    tooltip_lines.append(f"• {regra['regra_nome']} -> {erro_msg} (Esperado: {regra['valor_esperado']})")
+                                    erros_do_grupo.append(erro_msg)
 
-                            tooltip = "\n".join(tooltip_lines)
-                            msg_erro = nome_grupo
-                            erros.append({"nome": msg_erro, "tooltip": f"Falha na validação:\n{tooltip}"})
+                                tooltip = "\n".join(tooltip_lines)
+                                msg_erro = nome_grupo
+                                erros.append({"nome": msg_erro, "tooltip": f"Falha na validação:\n{tooltip}"})
 
-                    return {"ip": ip, "caixa": caixa_id, "status": status, "parametros": parametros_ok, "erros": erros}
+                        return {"ip": ip, "caixa": caixa_id, "status": status, "parametros": parametros_ok, "erros": erros}
+                    finally:
+                        if target_conn is not None:
+                            try:
+                                target_conn.close()
+                            except Exception:
+                                pass
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=15) as executor:
                 futures = []
