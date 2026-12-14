@@ -8,6 +8,7 @@ import os
 # Força banco em memória antes de qualquer import da aplicação para evitar
 # conexão com o MariaDB do .env durante a execução dos testes.
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["OTEL_ENABLED"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient

@@ -3,15 +3,24 @@ from sqlalchemy.orm import Session
 from typing import List
 from datetime import datetime
 import os
+import time
 
 from app.core.database import get_db
 from app.core.security import get_current_user
+from app.core.telemetry import (
+    capture_current_span_link,
+    change_active_jobs,
+    get_tracer,
+    record_job_duration,
+    set_span_error,
+)
 from app.models.agent import PcStatusSnapshot
 from app.schemas.agent_schema import PcStatusResponse
 from app.services.worker import OdbcWorker, WorkerExecutionError
 from app.services.wmi_scanner import scan_store_pcs
 
 router = APIRouter()
+_tracer = get_tracer("operion.agent")
 
 # Cache em memória para evitar scans simultâneos da mesma loja
 _scan_running: set = set()
@@ -91,24 +100,35 @@ def _upsert_snapshot(db: Session, data: dict):
     db.commit()
 
 
-def _run_scan_background(loja_id: int):
+def _run_scan_background(loja_id: int, otel_links: list | None = None):
     """
     Executa o scan WMI em background e salva os resultados no banco.
     """
     from app.core.database import SessionLocal
 
+    t0 = time.perf_counter()
+    job_status = "concluido"
+    change_active_jobs("pc_scan", 1)
     db = SessionLocal()
-    try:
-        worker = OdbcWorker()
-        store_info = worker.get_store_info(loja_id)
-        resultados = scan_store_pcs(store_info, loja_id)
-        for res in resultados:
-            _upsert_snapshot(db, res)
-    except Exception as e:
-        print(f"❌ [WMI SCAN] Erro no scan da loja {loja_id}: {e}")
-    finally:
-        db.close()
-        _scan_running.discard(loja_id)
+    with _tracer.start_as_current_span("worker.pc_scan", links=otel_links or []) as span:
+        span.set_attribute("loja.id", str(loja_id))
+        try:
+            worker = OdbcWorker()
+            store_info = worker.get_store_info(loja_id)
+            resultados = scan_store_pcs(store_info, loja_id)
+            with _tracer.start_as_current_span("pc_scan.db_upsert") as upsert_span:
+                upsert_span.set_attribute("pc_scan.snapshot_count", len(resultados))
+                for res in resultados:
+                    _upsert_snapshot(db, res)
+        except Exception as e:
+            job_status = "erro"
+            set_span_error(span, e)
+            print(f"❌ [WMI SCAN] Erro no scan da loja {loja_id}: {e}")
+        finally:
+            db.close()
+            _scan_running.discard(loja_id)
+            change_active_jobs("pc_scan", -1)
+            record_job_duration("pc_scan", job_status, time.perf_counter() - t0)
 
 
 @router.post(
@@ -133,7 +153,8 @@ def iniciar_scan(
         return {"status": "em_andamento", "message": f"Scan da loja {loja_id} já está em execução."}
 
     _scan_running.add(loja_id)
-    background_tasks.add_task(_run_scan_background, loja_id)
+    otel_links = capture_current_span_link()
+    background_tasks.add_task(_run_scan_background, loja_id, otel_links)
     return {"status": "iniciado", "message": f"Scan WMI da loja {loja_id} iniciado em background."}
 
 
