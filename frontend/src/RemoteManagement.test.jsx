@@ -119,5 +119,7 @@ describe('RemoteManagement software tab', () => {
       `${window.location.origin}/api/meshcentral/proxy/?gotonode=node%2F%2Fpc42&viewmode=11`,
     );
     expect(remoteFrame.getAttribute('src')).not.toContain('op_token');
+    expect(remoteFrame).toHaveAttribute('allowfullscreen');
+    expect(remoteFrame.getAttribute('allow')).toContain('fullscreen');
   });
 });

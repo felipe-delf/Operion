@@ -117,6 +117,8 @@ function NativeMeshTab({ deviceId, mode, headers, initialSession = null }) {
         <iframe
           title={`MeshCentral ${mode}`}
           src={url}
+          allowFullScreen
+          allow="fullscreen; clipboard-read; clipboard-write"
           style={{ flex: 1, width: '100%', height: '100%', border: 'none', background: '#020617' }}
         />
       )}

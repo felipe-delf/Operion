@@ -236,6 +236,26 @@ async def meshcentral_root_relay_ws(ws_client: WebSocket, db=Depends(get_db)):
     await relay_meshcentral_websocket(ws_client, "meshrelay.ashx", db)
 
 
+@app.websocket("/mstscrelay.ashx")
+async def meshcentral_root_mstscrelay_ws(ws_client: WebSocket, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "mstscrelay.ashx", db)
+
+
+@app.websocket("/mstsc/relay.ashx")
+async def meshcentral_root_mstsc_relay_ws(ws_client: WebSocket, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "mstsc/relay.ashx", db)
+
+
+@app.websocket("/sshrelay.ashx")
+async def meshcentral_root_sshrelay_ws(ws_client: WebSocket, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "sshrelay.ashx", db)
+
+
+@app.websocket("/webrelay.ashx")
+async def meshcentral_root_webrelay_ws(ws_client: WebSocket, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "webrelay.ashx", db)
+
+
 @app.websocket("/{mesh_domain}/control.ashx")
 async def meshcentral_domain_control_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
     await relay_meshcentral_websocket(ws_client, "control.ashx", db)
@@ -244,3 +264,23 @@ async def meshcentral_domain_control_ws(ws_client: WebSocket, mesh_domain: str, 
 @app.websocket("/{mesh_domain}/meshrelay.ashx")
 async def meshcentral_domain_relay_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
     await relay_meshcentral_websocket(ws_client, "meshrelay.ashx", db)
+
+
+@app.websocket("/{mesh_domain}/mstscrelay.ashx")
+async def meshcentral_domain_mstscrelay_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "mstscrelay.ashx", db)
+
+
+@app.websocket("/{mesh_domain}/mstsc/relay.ashx")
+async def meshcentral_domain_mstsc_relay_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "mstsc/relay.ashx", db)
+
+
+@app.websocket("/{mesh_domain}/sshrelay.ashx")
+async def meshcentral_domain_sshrelay_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "sshrelay.ashx", db)
+
+
+@app.websocket("/{mesh_domain}/webrelay.ashx")
+async def meshcentral_domain_webrelay_ws(ws_client: WebSocket, mesh_domain: str, db=Depends(get_db)):
+    await relay_meshcentral_websocket(ws_client, "webrelay.ashx", db)
