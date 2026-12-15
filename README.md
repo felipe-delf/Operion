@@ -6,24 +6,26 @@
 
 ## ✨ Funcionalidades
 
-- 🔒 **Autenticação JWT** com controle de acesso por grupos (RBAC dinâmico)
+- 🔒 **Autenticação JWT** com controle de acesso por grupos (RBAC dinâmico) e proteção de login contra força bruta (`rate limiting`)
 - 🗃️ **Cofre SQL** — crie, versione e publique scripts para as lojas
-- 🖥️ **Monitor de Lojas** — veja CPU, RAM, Disco e versão SQL em tempo real via ODBC
+- 🖥️ **Monitor de Lojas** — veja CPU, RAM, Disco e versão SQL em tempo real via ODBC e WMI (com cache/cooldown configurável)
 - 📋 **Auditoria** — defina regras SQL para validar a saúde dos PDVs
 - 📡 **Broadcast** — dispare scripts em múltiplas lojas simultaneamente
 - 👥 **Gerenciamento de Equipe** — grupos com permissões customizadas (N1, N2, Desenvolvimento, etc.)
 - 📊 **Logs de Execução** — histórico completo de todos os disparos
-- 🔌 **Plugin MeshCentral** — Área de Trabalho remota, Terminal, Arquivos, Registro do Windows, Softwares instalados (com desinstalação) e Console do agente diretamente pelo Operion, com RBAC granular por equipe
+- 🔌 **Plugin MeshCentral** — Área de Trabalho remota, **Web-RDP no iframe** (tela cheia e área de transferência), Terminal, Arquivos, Registro do Windows, Softwares instalados (com desinstalação) e Console do agente diretamente pelo Operion, com RBAC granular por equipe
+- 📈 **Observabilidade** — telemetria OpenTelemetry (traces, métricas e correlação de logs via OTLP/HTTP ou gRPC) com dashboard pronto para Grafana (`monitoring/grafana/operion-dashboard.json`)
 
 ## 🛠️ Tecnologias
 
 | Camada | Stack |
 |---|---|
-| Backend | FastAPI, SQLAlchemy, PyMySQL (MariaDB), PyODBC (SQL Server), PyJWT |
+| Backend | FastAPI, SQLAlchemy, PyMySQL (MariaDB), PyODBC (SQL Server), PyJWT, HTTPX, WebSockets, OpenTelemetry |
 | Frontend | React 19, Vite, React Router |
 | Banco do Sistema | MariaDB (usuários, grupos, regras, scripts, logs) |
+| Observabilidade | OpenTelemetry (OTLP HTTP/gRPC), Grafana |
 | Infra | Docker, Docker Compose, GitHub Actions (CI) |
-| Testes | Pytest, TestClient (FastAPI) |
+| Testes | Pytest, TestClient (FastAPI), Vitest, Testing Library |
 
 ## 🚀 Como Rodar
 
@@ -41,13 +43,18 @@ Copie o arquivo de exemplo e edite com suas credenciais:
 cp .env.example .env
 ```
 
-Edite o `.env`:
+Edite o `.env` (veja o modelo completo em [.env.example](.env.example)):
 
 ```env
-# JWT & Segurança
+# JWT & Segurança (não altere SECRET_KEY após salvar credenciais de plugins)
 SECRET_KEY=sua_secret_key_aleatoria_aqui
 ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=600
+ACCESS_TOKEN_EXPIRE_MINUTES=20
+
+# Rate limit de login
+LOGIN_RATE_WINDOW_SECONDS=300
+LOGIN_RATE_MAX_FAILURES=5
+LOGIN_RATE_BLOCK_SECONDS=180
 
 # Banco de Dados do Backend (MariaDB)
 DB_HOST=SEU_SERVIDOR_MARIADB
@@ -62,16 +69,24 @@ RETAGUARDA_DB=NOME_DO_BANCO_CENTRAL
 RETAGUARDA_USER=usuario_sql
 RETAGUARDA_PWD=senha_sql
 
-# Lojas (PDVs e Servidores)
+# Lojas (PDVs e Servidores — ODBC e WMI remoto opcional)
 LOJAS_UID=SA
 LOJAS_PWD=sua_senha_lojas
+LOJAS_WMI_USER=
+LOJAS_WMI_PWD=
+
+# Cache / Cooldown de desempenho (em segundos)
+MESHCENTRAL_SYNC_COOLDOWN_SECONDS=120
+STORE_INFO_CACHE_TTL_SECONDS=120
 ```
+
+As variáveis `OTEL_*` para envio de traces e métricas ao Grafana/OTel Collector estão detalhadas na seção [Observabilidade (OpenTelemetry & Grafana)](#-observabilidade-opentelemetry--grafana).
 
 ### 2. Rodar com Docker (Recomendado para Produção)
 
 Os dados de usuários, scripts, auditoria e logs são persistidos no MariaDB configurado no `.env`.
 
-Atualize o código e recrie o container:
+Atualize o código e recrie os containers:
 
 ```bash
 git pull
@@ -79,10 +94,6 @@ docker compose up -d --build
 ```
 
 A inicialização cria apenas tabelas/colunas ausentes e aplica migrações aditivas. Ela não apaga usuários, scripts, grupos, auditoria ou logs.
-
-```bash
-docker-compose up -d --build
-```
 
 | Serviço | URL |
 |---|---|
@@ -94,8 +105,10 @@ docker-compose up -d --build
 **Backend:**
 ```bash
 pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8080
+uvicorn app.main:app --reload --port 8000
 ```
+
+> Caso prefira subir o backend na porta `8080`, defina `VITE_API_PROXY_TARGET=http://127.0.0.1:8080` antes de iniciar o Vite.
 
 **Frontend** (em outro terminal):
 ```bash
@@ -116,7 +129,7 @@ Ao iniciar pela primeira vez, o sistema cria automaticamente um usuário adminis
 
 ## 🔌 Plugin MeshCentral (Gerenciamento Remoto)
 
-O Operion integra-se ao servidor **MeshCentral** via WebSocket (`/control.ashx`) e proxy reverso HTTP/WS (`/api/meshcentral/proxy/`), permitindo acesso remoto integrado aos computadores das lojas sem expor credenciais administrativas aos técnicos.
+O Operion integra-se ao servidor **MeshCentral** via WebSocket e proxy reverso HTTP/WS (`/api/meshcentral/proxy/`), com pool/cache de assets estáticos, reescrita automática de rotas e normalização de esquema WebSocket (`ws:` em HTTP e `wss:` em HTTPS) para os relays `control.ashx`, `meshrelay.ashx`, `mstscrelay.ashx` (`mstsc/relay.ashx`), `sshrelay.ashx` e `webrelay.ashx`. Isso permite acesso remoto integrado aos computadores das lojas sem expor credenciais administrativas aos técnicos.
 
 ### 1. Organização esperada no MeshCentral
 
@@ -128,7 +141,15 @@ O Operion integra-se ao servidor **MeshCentral** via WebSocket (`/control.ashx`)
   - Demais ou `GERENCIA` / `ADM` / `FIN` → **Gerência**
 - **(Opcional — recomendado) `loginTokenKey` para SSO instantâneo**: no servidor MeshCentral, gere uma chave com `node meshcentral --logintokenkey` e adicione-a no `config.json` do MeshCentral. Com ela configurada no Operion, a abertura de sessões remotas gera tokens efêmeros `?login=` localmente em milissegundos (estilo Tactical RMM).
 
-### 2. Como configurar no Operion
+### 2. Conexão Web-RDP no iframe
+
+Para utilizar a opção **Conexão RDP** diretamente na aba **Área de Trabalho** embutida no Operion:
+
+- Ative a **Área de Trabalho Remota (RDP)** no Windows da máquina de destino (porta `3389` liberada localmente para o MeshAgent).
+- Habilite `"mstsc": true` no bloco `"domains"` do `config.json` do servidor MeshCentral e reinicie o MeshCentral.
+- O proxy do Operion realiza automaticamente o relay WebSocket de `mstscrelay.ashx` (e `mstsc/relay.ashx`) tanto na raiz quanto em domínios customizados.
+
+### 3. Como configurar no Operion
 
 1. Acesse o sistema com um usuário do grupo **Administradores** e abra a aba **Plugins → MeshCentral** (`/plugins`).
 2. Preencha os campos:
@@ -143,13 +164,13 @@ O Operion integra-se ao servidor **MeshCentral** via WebSocket (`/control.ashx`)
 
 > 💡 As credenciais do plugin são armazenadas criptografadas no banco de dados utilizando a `SECRET_KEY` do `.env`. Não altere a `SECRET_KEY` após salvar as configurações sem reconfigurar as senhas/chaves no plugin.
 
-### 3. Permissões RBAC do MeshCentral
+### 4. Permissões RBAC do MeshCentral
 
 Na aba **Equipe**, atribua apenas as funcionalidades desejadas para cada grupo (ex.: N1, N2, Admin):
 
 | Permissão | Funcionalidade liberada |
 |---|---|
-| `MESHCENTRAL_DESKTOP` | Área de Trabalho remota (via proxy MeshCentral) |
+| `MESHCENTRAL_DESKTOP` | Área de Trabalho remota e Web-RDP (via proxy MeshCentral) |
 | `MESHCENTRAL_TERMINAL` | Terminal remoto |
 | `MESHCENTRAL_FILES` | Gerenciador de Arquivos remoto |
 | `MESHCENTRAL_REGISTRY` | Editor de Registro do Windows (consultar, adicionar, editar e excluir) |
@@ -157,30 +178,65 @@ Na aba **Equipe**, atribua apenas as funcionalidades desejadas para cada grupo (
 | `MESHCENTRAL_CONSOLE` | Console direto do agente MeshCentral |
 | `MESHCENTRAL_CLASSIFICAR` | Sincronização de dispositivos e alteração de categoria |
 
+## 📈 Observabilidade (OpenTelemetry & Grafana)
+
+O backend possui instrumentação OpenTelemetry em [app/core/telemetry.py](app/core/telemetry.py) para exportar traces, métricas e correlação de logs compatível com Grafana Alloy, OpenTelemetry Collector ou Zabbix APM:
+
+```env
+OTEL_ENABLED=false
+OTEL_SERVICE_NAME=operion-backend
+OTEL_ENVIRONMENT=production
+# Protocolo OTLP: http/protobuf (:4318) ou grpc (:4317)
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_ENDPOINT=http://SEU_SERVIDOR_GRAFANA:4318
+# OTEL_EXPORTER_OTLP_INSECURE=true
+OTEL_EXPORTER_OTLP_HEADERS=
+OTEL_TRACES_SAMPLER_ARG=1.0
+OTEL_METRICS_EXPORT_INTERVAL_MS=30000
+OTEL_EXCLUDED_URLS=/api/execucoes/.*/status,/api/agentes/scan/.*/status
+```
+
+Um dashboard pronto para importação está disponível em [monitoring/grafana/operion-dashboard.json](monitoring/grafana/operion-dashboard.json).
+
 ## 🧪 Testes Automatizados
 
+**Backend (Pytest):**
 ```bash
 pip install -r requirements.txt
 python -m pytest tests/ -v
 ```
 
-O CI/CD via GitHub Actions executa os testes a cada `push` ou `pull_request` para as branches `main`, `master` ou `develop`.
+**Frontend (Vitest, ESLint e Build):**
+```bash
+cd frontend
+npm ci
+npm run test
+npm run lint
+npm run build
+```
+
+O CI/CD via GitHub Actions (`.github/workflows/ci.yml`) executa dois jobs a cada `push` ou `pull_request` para as branches `main`, `master` ou `develop`:
+- `backend-tests`: executa a suíte `pytest` em Python 3.11.
+- `frontend-build`: executa `npm run lint`, `npm run test` (Vitest) e `npm run build` em Node.js 20.
 
 ## 📁 Estrutura do Projeto
 
 ```
 ├── app/
-│   ├── api/          # Rotas FastAPI (auth, users, scripts, audit, agent, plugins, meshcentral)
-│   ├── core/         # Segurança JWT, criptografia, banco de dados, configurações
-│   ├── models/       # Models SQLAlchemy
-│   ├── schemas/      # Schemas Pydantic V2
-│   └── services/     # Workers ODBC, scan WMI e integração MeshCentral
+│   ├── api/             # Rotas FastAPI (auth, users, scripts, audit, agent, plugins, meshcentral)
+│   ├── core/            # Segurança JWT, criptografia, rate_limit.py, telemetry.py, banco e config
+│   ├── models/          # Models SQLAlchemy
+│   ├── schemas/         # Schemas Pydantic V2
+│   └── services/        # Workers ODBC, scan WMI e integração MeshCentral
 ├── frontend/
 │   └── src/
-│       └── components/  # Componentes React
-├── tests/            # Suite de testes Pytest (47 testes)
+│       ├── components/  # Componentes React
+│       └── *.test.jsx   # Testes unitários Vitest
+├── monitoring/
+│   └── grafana/         # Dashboard Grafana (operion-dashboard.json)
+├── tests/               # Suíte de testes Pytest (131 testes)
 ├── .github/
-│   └── workflows/    # Pipeline CI/CD GitHub Actions
+│   └── workflows/       # Pipeline CI/CD GitHub Actions
 ├── Dockerfile
 ├── docker-compose.yml
 └── .env.example
