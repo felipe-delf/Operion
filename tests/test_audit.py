@@ -80,3 +80,39 @@ class TestAuditRegras:
         res = client.get("/api/auditoria/", headers=auth_headers(admin_token))
         assert res.status_code == 200
         assert isinstance(res.json(), list)
+
+    def test_run_store_scan_reutiliza_cache_retaguarda(self, monkeypatch):
+        """Consultas SELECT de valor_esperado na Retaguarda devem usar cache dentro do TTL."""
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from app.services.worker import clear_store_info_cache, run_store_scan
+
+        monkeypatch.setenv("STORE_INFO_CACHE_TTL_SECONDS", "120")
+        clear_store_info_cache()
+
+        fake_cursor = MagicMock()
+        fake_cursor.fetchone.return_value = ("42",)
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value = fake_cursor
+
+        connect_mock = MagicMock(return_value=fake_conn)
+        monkeypatch.setattr("app.services.worker.OdbcWorker.get_store_info", lambda self, loja_id: {
+            "ip_servidor": "10.0.0.10",
+            "pdvs": [],
+        })
+        monkeypatch.setattr("app.services.worker.OdbcWorker.connect_retaguarda", connect_mock)
+
+        regra = SimpleNamespace(
+            nome="Regra Retaguarda",
+            grupo=SimpleNamespace(nome="Fiscal", descricao="Desc"),
+            tipo_alvo="PDV",
+            sql_query="SELECT 42",
+            valor_esperado="SELECT TOP 1 VALOR FROM PARAM WHERE LOJA = {loja_id}",
+            valor_esperado_is_query=True,
+        )
+
+        run_store_scan(4, [regra])
+        run_store_scan(4, [regra])
+
+        assert connect_mock.call_count == 1
+        assert fake_cursor.execute.call_count == 1

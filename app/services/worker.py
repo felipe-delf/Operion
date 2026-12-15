@@ -30,6 +30,8 @@ ACTIVE_JOBS = {}
 
 _store_info_cache: dict[int | str, tuple[float, dict]] = {}
 _store_info_cache_lock = threading.Lock()
+_retaguarda_expected_cache: dict[str, tuple[float, str]] = {}
+_retaguarda_expected_lock = threading.Lock()
 
 
 def _get_store_info_cache_ttl() -> float:
@@ -40,9 +42,11 @@ def _get_store_info_cache_ttl() -> float:
 
 
 def clear_store_info_cache() -> None:
-    """Limpa o cache em memória de get_store_info (uso em testes)."""
+    """Limpa o cache em memória de get_store_info e regras da Retaguarda (uso em testes)."""
     with _store_info_cache_lock:
         _store_info_cache.clear()
+    with _retaguarda_expected_lock:
+        _retaguarda_expected_cache.clear()
 
 class WorkerExecutionError(Exception):
     pass
@@ -792,8 +796,9 @@ def run_store_scan(loja_id: int, regras: list):
             worker = OdbcWorker()
             store_info = worker.get_store_info(loja_id)
 
-            # Pre-processa o "Valor Esperado" de todas as regras reutilizando 1 conexão na Retaguarda
+            # Pre-processa o "Valor Esperado" de todas as regras reutilizando cache + 1 conexão na Retaguarda
             regras_processadas = []
+            ret_ttl = _get_store_info_cache_ttl()
             with _tracer.start_as_current_span("audit.pre_process_retaguarda") as pre_span:
                 ret_conn = None
                 try:
@@ -801,28 +806,40 @@ def run_store_scan(loja_id: int, regras: list):
                         esperado = regra.valor_esperado.strip()
                         if getattr(regra, "valor_esperado_is_query", False) or esperado.upper().startswith("SELECT"):
                             sql_ret = esperado.replace("{loja_id}", str(loja_id)).replace("{loja}", str(loja_id))
-                            cursor = None
-                            try:
-                                if ret_conn is None:
-                                    ret_conn = worker.connect_retaguarda()
-                                cursor = ret_conn.cursor()
-                                cursor.execute(sql_ret)
-                                row = cursor.fetchone()
-                                esperado = str(row[0]).strip() if row else "VAZIO_NA_RETAGUARDA"
-                            except Exception:
-                                if ret_conn is not None:
-                                    try:
-                                        ret_conn.close()
-                                    except Exception:
-                                        pass
-                                    ret_conn = None
-                                esperado = "ERRO_SQL_RETAGUARDA"
-                            finally:
-                                if cursor is not None:
-                                    try:
-                                        cursor.close()
-                                    except Exception:
-                                        pass
+                            cached_val = None
+                            if ret_ttl > 0:
+                                with _retaguarda_expected_lock:
+                                    entry = _retaguarda_expected_cache.get(sql_ret)
+                                    if entry and (time.monotonic() - entry[0]) < ret_ttl:
+                                        cached_val = entry[1]
+                            if cached_val is not None:
+                                esperado = cached_val
+                            else:
+                                cursor = None
+                                try:
+                                    if ret_conn is None:
+                                        ret_conn = worker.connect_retaguarda()
+                                    cursor = ret_conn.cursor()
+                                    cursor.execute(sql_ret)
+                                    row = cursor.fetchone()
+                                    esperado = str(row[0]).strip() if row else "VAZIO_NA_RETAGUARDA"
+                                    if ret_ttl > 0:
+                                        with _retaguarda_expected_lock:
+                                            _retaguarda_expected_cache[sql_ret] = (time.monotonic(), esperado)
+                                except Exception:
+                                    if ret_conn is not None:
+                                        try:
+                                            ret_conn.close()
+                                        except Exception:
+                                            pass
+                                        ret_conn = None
+                                    esperado = "ERRO_SQL_RETAGUARDA"
+                                finally:
+                                    if cursor is not None:
+                                        try:
+                                            cursor.close()
+                                        except Exception:
+                                            pass
 
                         regras_processadas.append({
                             "grupo_nome": regra.grupo.nome if regra.grupo else regra.nome,
