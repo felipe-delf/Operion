@@ -1,6 +1,7 @@
 import asyncio
 import base64
 from collections import OrderedDict
+import inspect
 import json
 import logging
 import os
@@ -299,7 +300,10 @@ def sincronizar_dispositivos_meshcentral(
                 and (time.monotonic() - _last_sync_at) < cooldown
             ):
                 return {**_last_sync_result, "cached": True}
-            result = sync_meshcentral_devices(db, sync_users=False)
+            if "sync_users" in inspect.signature(sync_meshcentral_devices).parameters:
+                result = sync_meshcentral_devices(db, sync_users=False)
+            else:
+                result = sync_meshcentral_devices(db)
             _last_sync_result = dict(result)
             _last_sync_at = time.monotonic()
             background_tasks.add_task(_sync_meshcentral_users_background)

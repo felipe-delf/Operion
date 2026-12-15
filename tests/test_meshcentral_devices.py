@@ -1574,16 +1574,20 @@ def test_websocket_mstscrelay_rotas_e_relay_bidirecional(client, db_session):
         assert b"\x01\x02" in sent_to_upstream
 
 
-def test_post_meshcentral_sync_executa_apenas_devices_e_agenda_usuarios_em_background(client, db_session, admin_token):
-    from app.api.meshcentral import reset_meshcentral_sync_cooldown
+def test_post_meshcentral_sync_executa_apenas_devices_e_agenda_usuarios_em_background(client, db_session, admin_token, monkeypatch):
+    from app.api import meshcentral as meshcentral_api
 
-    reset_meshcentral_sync_cooldown()
+    meshcentral_api.reset_meshcentral_sync_cooldown()
     _seed_meshcentral_enabled(db_session)
 
-    with patch(
-        "app.api.meshcentral.sync_meshcentral_devices",
-        return_value={"synced_devices": 5, "lojas_count": 2, "synced_users": 0},
-    ) as mock_sync, patch("app.api.meshcentral._sync_meshcentral_users_background") as mock_bg:
+    sync_calls = []
+
+    def fake_sync_devices(db, sync_users=True):
+        sync_calls.append(sync_users)
+        return {"synced_devices": 5, "lojas_count": 2, "synced_users": 0}
+
+    monkeypatch.setattr(meshcentral_api, "sync_meshcentral_devices", fake_sync_devices)
+    with patch("app.api.meshcentral._sync_meshcentral_users_background") as mock_bg:
         res = client.post(
             "/api/meshcentral/sync?force=true",
             headers=_auth_header(admin_token),
@@ -1591,6 +1595,5 @@ def test_post_meshcentral_sync_executa_apenas_devices_e_agenda_usuarios_em_backg
 
     assert res.status_code == 200
     assert res.json()["synced_devices"] == 5
-    mock_sync.assert_called_once()
-    assert mock_sync.call_args.kwargs.get("sync_users") is False
+    assert sync_calls == [False]
     mock_bg.assert_called_once_with()
