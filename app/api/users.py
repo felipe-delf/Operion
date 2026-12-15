@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+import logging
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy import func
 from typing import List
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.models.user import UserModel
 from app.models.user_group import UserGroupModel
 from app.models.script import ScriptModel
@@ -19,6 +20,7 @@ class PermissionsUpdate(BaseModel):
     script_ids: List[int]
 
 router = APIRouter()
+logger = logging.getLogger("operion.users")
 
 def check_gerenciar_equipe(current_user: dict):
     if "GERENCIAR_EQUIPE" not in current_user.get("permissions", ""):
@@ -60,6 +62,24 @@ def _sync_meshcentral_users_for_group(group_id: int, db: Session) -> None:
                 status_code=502,
                 detail=f"Grupo atualizado, mas não foi possível sincronizar o usuário {user.email} no MeshCentral: {exc}",
             ) from exc
+
+
+def _sync_meshcentral_users_for_group_background(group_id: int, db_bind=None) -> None:
+    """Sincroniza permissões MeshCentral dos usuários do grupo em background sem bloquear a API."""
+    if db_bind is not None:
+        bg_db = sessionmaker(autocommit=False, autoflush=False, bind=db_bind)()
+    else:
+        bg_db = SessionLocal()
+    try:
+        _sync_meshcentral_users_for_group(group_id, bg_db)
+    except Exception as exc:
+        logger.warning(
+            "[MeshGroupSync] Falha ao sincronizar usuários do grupo %s em background: %s",
+            group_id,
+            exc,
+        )
+    finally:
+        bg_db.close()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -112,7 +132,13 @@ def criar_grupo(req: UserGroupCreate, db: Session = Depends(get_db), current_use
     return novo_grupo
 
 @router.put("/grupos/{grupo_id}", response_model=UserGroupResponse, tags=["Admin - Grupos"])
-def editar_grupo(grupo_id: int, req: UserGroupCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def editar_grupo(
+    grupo_id: int,
+    req: UserGroupCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
     check_gerenciar_equipe(current_user)
     grupo = db.query(UserGroupModel).filter(UserGroupModel.id == grupo_id).first()
     if not grupo:
@@ -137,7 +163,8 @@ def editar_grupo(grupo_id: int, req: UserGroupCreate, db: Session = Depends(get_
     grupo.parent_id = req.parent_id
     db.commit()
     db.refresh(grupo)
-    _sync_meshcentral_users_for_group(grupo.id, db)
+    if is_meshcentral_plugin_enabled(db):
+        background_tasks.add_task(_sync_meshcentral_users_for_group_background, grupo.id, db.get_bind())
     return grupo
 
 @router.delete("/grupos/{grupo_id}", tags=["Admin - Grupos"])
