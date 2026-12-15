@@ -9,7 +9,7 @@ import ssl
 import threading
 import time
 from typing import Literal, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import httpx
 import jwt
@@ -422,9 +422,72 @@ def _authenticate_proxy_token(token_str: str | None, db: Session) -> dict:
     return user
 
 
-def _build_upstream_query(query_params) -> str:
-    filtered = [(k, v) for k, v in query_params.multi_items() if k != "op_token"]
-    return urlencode(filtered)
+_ALLOWED_DEVICE_VIEWMODES = {"11", "12", "13", "14"}
+
+
+def _build_upstream_query(query_params, force_hide: bool = False) -> str:
+    filtered = [
+        (k, v)
+        for k, v in query_params.multi_items()
+        if k != "op_token" and not (force_hide and k == "hide")
+    ]
+    if force_hide:
+        filtered.append(("hide", "31"))
+    return urlencode(filtered, safe="@$")
+
+
+def _rewrite_meshcentral_location(
+    location: str,
+    server_url: str,
+    base_path: str,
+    request_query_params,
+) -> str:
+    parsed_loc = urlparse(location)
+    parsed_server = urlparse(server_url)
+    if parsed_loc.scheme or parsed_loc.netloc:
+        if parsed_loc.netloc.lower() != parsed_server.netloc.lower():
+            return location
+        rel_path = parsed_loc.path or "/"
+    else:
+        rel_path = parsed_loc.path or "/"
+
+    if rel_path.startswith("/api/meshcentral/proxy"):
+        rel_path = rel_path[len("/api/meshcentral/proxy"):] or "/"
+
+    clean_base = (base_path or "").rstrip("/")
+    if clean_base and (rel_path == clean_base or rel_path.startswith(f"{clean_base}/")):
+        rel_path = rel_path[len(clean_base):] or "/"
+
+    if not rel_path.startswith("/"):
+        rel_path = f"/{rel_path}"
+
+    query_str = parsed_loc.query
+    if rel_path.lower() in ("/", "/index.html"):
+        items = [
+            (k, v)
+            for k, v in parse_qsl(parsed_loc.query, keep_blank_values=True)
+            if k not in ("op_token", "hide")
+        ]
+        param_keys = {k for k, _ in items}
+        if "gotonode" not in param_keys:
+            req_node = (request_query_params.get("gotonode") or "").strip()
+            if req_node:
+                items.append(("gotonode", req_node))
+        loc_viewmode = next((v for k, v in items if k == "viewmode"), "").strip()
+        if loc_viewmode not in _ALLOWED_DEVICE_VIEWMODES:
+            items = [(k, v) for k, v in items if k != "viewmode"]
+            req_viewmode = (request_query_params.get("viewmode") or "").strip()
+            if req_viewmode in _ALLOWED_DEVICE_VIEWMODES:
+                items.append(("viewmode", req_viewmode))
+        items.append(("hide", "31"))
+        query_str = urlencode(items, safe="@$")
+
+    rewritten = f"/api/meshcentral/proxy{rel_path}"
+    if query_str:
+        rewritten = f"{rewritten}?{query_str}"
+    if parsed_loc.fragment:
+        rewritten = f"{rewritten}#{parsed_loc.fragment}"
+    return rewritten
 
 
 def _meshcentral_cookie_header(cookies: dict[str, str]) -> str:
@@ -463,23 +526,113 @@ def _meshcentral_base_path(cfg: dict) -> str:
     return f"{base_path}/{domain}" if domain else base_path
 
 
-_INSECURE_CLIPBOARD_SHIM = (
-    "<script>"
-    "(function(){"
-    "if(typeof navigator!=='undefined'&&!navigator.clipboard){"
-    "try{"
-    "Object.defineProperty(navigator,'clipboard',{"
-    "value:{"
-    "readText:function(){return Promise.reject(new Error('Clipboard requires HTTPS'));},"
-    "writeText:function(){return Promise.reject(new Error('Clipboard requires HTTPS'));}"
-    "},"
-    "configurable:true"
-    "});"
-    "}catch(e){}"
-    "}"
-    "})();"
-    "</script>"
+def _strip_meshcentral_base_path(clean_path: str, base_path: str) -> str:
+    """Remove prefixo duplicado de base_path/domínio do caminho relativo encaminhado pelo proxy."""
+    rel = (clean_path or "").lstrip("/")
+    clean_base = (base_path or "").strip("/")
+    if not clean_base:
+        return rel
+    lower_rel = rel.lower()
+    lower_base = clean_base.lower()
+    if lower_rel == lower_base:
+        return ""
+    if lower_rel.startswith(f"{lower_base}/"):
+        return rel[len(clean_base) + 1 :]
+    return rel
+
+
+_MESHCENTRAL_ASHX_ENDPOINTS = (
+    "control.ashx",
+    "meshrelay.ashx",
+    "mstscrelay.ashx",
+    "mstsc/relay.ashx",
+    "sshrelay.ashx",
+    "webrelay.ashx",
 )
+
+_ASHX_PATTERN = re.compile(
+    r"""(['"])/(?!api/meshcentral/proxy/)(control\.ashx|meshrelay\.ashx|mstscrelay\.ashx|mstsc/relay\.ashx|sshrelay\.ashx|webrelay\.ashx)(['"?])"""
+)
+
+
+def _build_mesh_shim(base_path: str = "") -> str:
+    """Gera o shim HTML/JS injetado nas páginas do MeshCentral servidas pelo proxy."""
+    base_prefix_json = json.dumps((base_path or "").rstrip("/"))
+    return (
+        "<style>#masthead,#leftbar,#footer,#p1,#p2,#p3,#p4,#p5{display:none!important;}</style>"
+        "<script>"
+        "(function(){"
+        "var basePrefix=" + base_prefix_json + ";"
+        "if(typeof window!=='undefined'&&typeof window.WebSocket==='function'&&!window.WebSocket.__operionWrapped){"
+        "var OrigWS=window.WebSocket;"
+        "var WrappedWS=function(url,protocols){"
+        "try{"
+        "var u=new URL(String(url),window.location.href);"
+        "var sameHost=(u.host===window.location.host)||(u.hostname===window.location.hostname&&!u.port);"
+        "if(sameHost&&/\\.ashx$/i.test(u.pathname)){"
+        "u.protocol=(window.location.protocol==='https:'?'wss:':'ws:');"
+        "u.host=window.location.host;"
+        "if(u.pathname.indexOf('/api/meshcentral/proxy/')!==0){"
+        "var rel=u.pathname;"
+        "if(basePrefix&&rel.toLowerCase().indexOf(basePrefix.toLowerCase()+'/')===0){"
+        "rel=rel.slice(basePrefix.length);"
+        "}"
+        "u.pathname='/api/meshcentral/proxy'+(rel.charAt(0)==='/'?rel:'/'+rel);"
+        "}"
+        "url=u.toString();"
+        "}"
+        "}catch(e){}"
+        "return arguments.length>1?new OrigWS(url,protocols):new OrigWS(url);"
+        "};"
+        "WrappedWS.prototype=OrigWS.prototype;"
+        "WrappedWS.CONNECTING=OrigWS.CONNECTING;"
+        "WrappedWS.OPEN=OrigWS.OPEN;"
+        "WrappedWS.CLOSING=OrigWS.CLOSING;"
+        "WrappedWS.CLOSED=OrigWS.CLOSED;"
+        "WrappedWS.__operionWrapped=true;"
+        "window.WebSocket=WrappedWS;"
+        "}"
+        "if(typeof navigator!=='undefined'&&!navigator.clipboard){"
+        "try{"
+        "Object.defineProperty(navigator,'clipboard',{"
+        "value:{"
+        "readText:function(){return Promise.reject(new Error('Clipboard requires HTTPS'));},"
+        "writeText:function(){return Promise.reject(new Error('Clipboard requires HTTPS'));}"
+        "},"
+        "configurable:true"
+        "});"
+        "}catch(e){}"
+        "}"
+        "if(typeof document!=='undefined'){"
+        "document.addEventListener('click',function(e){"
+        "var a=e.target&&e.target.closest?e.target.closest('a'):null;"
+        "if(!a)return;"
+        "var h=a.getAttribute('href');"
+        "if(h===''||h==='#'||(h&&h.charAt(0)==='#')){e.preventDefault();return;}"
+        "try{"
+        "var p=a.pathname||'';"
+        "if((p==='/api/meshcentral/proxy'||p==='/api/meshcentral/proxy/'||p==='/api/meshcentral/proxy/index.html')"
+        "&&(a.search||'').indexOf('gotonode=')===-1){e.preventDefault();}"
+        "}catch(err){}"
+        "},true);"
+        "var lockGo=function(){"
+        "if(typeof window!=='undefined'&&typeof window.go==='function'&&!window.go.__operionLocked){"
+        "var origGo=window.go;"
+        "var wrappedGo=function(x){"
+        "var n=Number(x);"
+        "if(n>=1&&n<=5){return;}"
+        "return origGo.apply(this,arguments);"
+        "};"
+        "wrappedGo.__operionLocked=true;"
+        "window.go=wrappedGo;"
+        "}"
+        "};"
+        "lockGo();"
+        "document.addEventListener('DOMContentLoaded',lockGo);"
+        "}"
+        "})();"
+        "</script>"
+    )
 
 
 def _rewrite_mesh_html(html: str, server_url: str, base_path: str = "") -> str:
@@ -490,7 +643,7 @@ def _rewrite_mesh_html(html: str, server_url: str, base_path: str = "") -> str:
     head_injection = ""
     if "<base " not in html.lower():
         head_injection += '<base href="/api/meshcentral/proxy/">'
-    head_injection += _INSECURE_CLIPBOARD_SHIM
+    head_injection += _build_mesh_shim(base_path)
     if re.search(r"<head[^>]*>", html, flags=re.IGNORECASE):
         html = re.sub(
             r"(<head[^>]*>)",
@@ -521,12 +674,13 @@ def _rewrite_mesh_html(html: str, server_url: str, base_path: str = "") -> str:
 def _rewrite_mesh_js(js_text: str, base_path: str = "") -> str:
     clean_base = base_path.rstrip("/")
     if clean_base:
-        js_text = js_text.replace(f"{clean_base}/control.ashx", "/api/meshcentral/proxy/control.ashx")
-        js_text = js_text.replace(f"{clean_base}/meshrelay.ashx", "/api/meshcentral/proxy/meshrelay.ashx")
-    js_text = js_text.replace("'/control.ashx'", "'/api/meshcentral/proxy/control.ashx'")
-    js_text = js_text.replace('"/control.ashx"', '"/api/meshcentral/proxy/control.ashx"')
-    js_text = js_text.replace("'/meshrelay.ashx'", "'/api/meshcentral/proxy/meshrelay.ashx'")
-    js_text = js_text.replace('"/meshrelay.ashx"', '"/api/meshcentral/proxy/meshrelay.ashx"')
+        for ep in _MESHCENTRAL_ASHX_ENDPOINTS:
+            js_text = re.sub(
+                rf'(?<!/api/meshcentral/proxy){re.escape(f"{clean_base}/{ep}")}',
+                f"/api/meshcentral/proxy/{ep}",
+                js_text,
+            )
+    js_text = _ASHX_PATTERN.sub(r"\1/api/meshcentral/proxy/\2\3", js_text)
     return js_text
 
 
@@ -655,9 +809,22 @@ async def proxy_meshcentral_http(
     parsed_base = urlparse(cfg["server_url"])
     base_path = _meshcentral_base_path(cfg)
     base_url = f"{parsed_base.scheme}://{parsed_base.netloc}{base_path}"
-    clean_path = path.lstrip("/")
+    clean_path = _strip_meshcentral_base_path(path.lstrip("/"), base_path)
+    is_root_page = request.method.upper() in ("GET", "HEAD") and clean_path.lower() in ("", "index.html")
+    if is_root_page:
+        if not (request.query_params.get("gotonode") or "").strip():
+            raise HTTPException(
+                status_code=403,
+                detail="Acesso direto ao painel do MeshCentral não é permitido pelo Operion.",
+            )
+        if (request.query_params.get("viewmode") or "").strip() not in _ALLOWED_DEVICE_VIEWMODES:
+            raise HTTPException(
+                status_code=403,
+                detail="Modo de visualização do MeshCentral não permitido pelo Operion.",
+            )
+
     upstream_url = f"{base_url}/{clean_path}" if clean_path else f"{base_url}/"
-    qs = _build_upstream_query(request.query_params)
+    qs = _build_upstream_query(request.query_params, force_hide=is_root_page)
     if qs:
         upstream_url = f"{upstream_url}?{qs}"
 
@@ -716,8 +883,12 @@ async def proxy_meshcentral_http(
     for header_key in list(resp_headers.keys()):
         if header_key.lower() == "location":
             loc = resp_headers[header_key]
-            if loc.startswith("/") and not loc.startswith("/api/meshcentral/proxy/"):
-                resp_headers[header_key] = f"/api/meshcentral/proxy{loc}"
+            resp_headers[header_key] = _rewrite_meshcentral_location(
+                loc,
+                cfg["server_url"],
+                base_path,
+                request.query_params,
+            )
     content_type = upstream_resp.headers.get("content-type", "")
     content = upstream_resp.content
 
@@ -786,7 +957,7 @@ async def relay_meshcentral_websocket(ws_client: WebSocket, path: str, db: Sessi
     parsed = urlparse(cfg["server_url"])
     ws_scheme = "wss" if parsed.scheme == "https" else "ws"
     base_path = _meshcentral_base_path(cfg)
-    clean_path = path.lstrip("/")
+    clean_path = _strip_meshcentral_base_path(path.lstrip("/"), base_path)
     qs = _build_upstream_query(ws_client.query_params)
     upstream_ws_url = f"{ws_scheme}://{parsed.netloc}{base_path}/{clean_path}"
     if qs:

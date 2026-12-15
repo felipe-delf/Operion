@@ -1008,6 +1008,8 @@ def test_proxy_reescreve_caminhos_de_dominio_e_injeta_meshauth_do_usuario():
     assert "/api/meshcentral/proxy/scripts/main.js" in rewritten_html
     assert "/Operion/" not in rewritten_html
     assert "navigator,'clipboard'" in rewritten_html
+    assert "e.preventDefault()" in rewritten_html
+    assert "addEventListener('click'" in rewritten_html
 
     js = "var u = '/Operion/control.ashx'; var r = \"/Operion/meshrelay.ashx\";"
     rewritten_js = _rewrite_mesh_js(js, base_path="/Operion")
@@ -1069,6 +1071,137 @@ def test_proxy_cache_static_assets_and_reuses_http_pool(client, db_session):
     assert r2.text == r1.text
     assert "max-age=" in r1.headers.get("cache-control", "")
     assert mock_client.request.await_count == 1
+
+
+def test_proxy_bloqueia_acesso_direto_dashboard_meshcentral(client, db_session):
+    from unittest.mock import AsyncMock
+
+    _seed_meshcentral_enabled(db_session)
+    _, _, token = _create_user_with_group(
+        db_session,
+        "nogoto@empresa.com",
+        "Suporte Sem Goto",
+        "MESHCENTRAL_DESKTOP",
+    )
+
+    upstream_resp = MagicMock()
+    upstream_resp.status_code = 200
+    upstream_resp.content = b"<html><head></head><body>ok</body></html>"
+    upstream_resp.text = "<html><head></head><body>ok</body></html>"
+    upstream_resp.headers = MagicMock()
+    upstream_resp.headers.items.return_value = [("content-type", "text/html")]
+    upstream_resp.headers.get.side_effect = lambda k, default="": (
+        "text/html" if k.lower() == "content-type" else default
+    )
+    upstream_resp.headers.get_list.return_value = []
+
+    mock_client = MagicMock()
+    mock_client.is_closed = False
+    mock_client.request = AsyncMock(return_value=upstream_resp)
+
+    with patch("app.api.meshcentral._get_proxy_http_client", return_value=mock_client):
+        for blocked_url in (
+            "/api/meshcentral/proxy/",
+            "/api/meshcentral/proxy",
+            "/api/meshcentral/proxy/?viewmode=1&hide=0",
+            "/api/meshcentral/proxy/?gotonode=abc&viewmode=1",
+        ):
+            resp = client.get(blocked_url, cookies={"operion_mesh_proxy": token})
+            assert resp.status_code == 403, f"Esperado 403 para {blocked_url}"
+
+        assert mock_client.request.await_count == 0
+
+        allowed = client.get(
+            "/api/meshcentral/proxy/?gotonode=abc&viewmode=11&hide=0",
+            cookies={"operion_mesh_proxy": token},
+        )
+
+    assert allowed.status_code == 200
+    forwarded_url = mock_client.request.call_args.kwargs["url"]
+    assert "gotonode=abc" in forwarded_url
+    assert "viewmode=11" in forwarded_url
+    assert "hide=31" in forwarded_url
+    assert "hide=0" not in forwarded_url
+
+
+def test_proxy_reescreve_redirect_location_preservando_gotonode_e_sem_duplicar_dominio(client, db_session):
+    from unittest.mock import AsyncMock
+    from starlette.datastructures import QueryParams
+    from app.api.meshcentral import _rewrite_meshcentral_location
+
+    req_qs = QueryParams("gotonode=abc&viewmode=11&hide=31&login=tok")
+    assert (
+        _rewrite_meshcentral_location("/Operion/", "https://mesh.empresa.local/Operion", "/Operion", req_qs)
+        == "/api/meshcentral/proxy/?gotonode=abc&viewmode=11&hide=31"
+    )
+    assert (
+        _rewrite_meshcentral_location(
+            "https://mesh.empresa.local/Operion/?gotonode=abc&viewmode=12",
+            "https://mesh.empresa.local/Operion",
+            "/Operion",
+            req_qs,
+        )
+        == "/api/meshcentral/proxy/?gotonode=abc&viewmode=12&hide=31"
+    )
+    assert (
+        _rewrite_meshcentral_location(
+            "/Operion/scripts/meshdesktop.js",
+            "https://mesh.empresa.local/Operion",
+            "/Operion",
+            req_qs,
+        )
+        == "/api/meshcentral/proxy/scripts/meshdesktop.js"
+    )
+
+    _seed_meshcentral_enabled(db_session)
+    rec = db_session.query(PluginConfigModel).filter(PluginConfigModel.plugin_key == "meshcentral").first()
+    cfg_data = json.loads(rec.config_json)
+    cfg_data["domain"] = "Operion"
+    rec.config_json = json.dumps(cfg_data)
+    db_session.commit()
+    _, _, token = _create_user_with_group(
+        db_session,
+        "redirect@empresa.com",
+        "Suporte Redirect",
+        "MESHCENTRAL_DESKTOP",
+    )
+
+    upstream_resp = MagicMock()
+    upstream_resp.status_code = 302
+    upstream_resp.content = b""
+    upstream_resp.text = ""
+    upstream_resp.headers = MagicMock()
+    upstream_resp.headers.items.return_value = [("Location", "/Operion/")]
+    upstream_resp.headers.get.return_value = ""
+    upstream_resp.headers.get_list.return_value = []
+
+    mock_client = MagicMock()
+    mock_client.is_closed = False
+    mock_client.request = AsyncMock(return_value=upstream_resp)
+
+    with patch("app.api.meshcentral._get_proxy_http_client", return_value=mock_client):
+        resp = client.get(
+            "/api/meshcentral/proxy/?gotonode=abc&viewmode=11&hide=31&login=tok",
+            cookies={"operion_mesh_proxy": token},
+            follow_redirects=False,
+        )
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/api/meshcentral/proxy/?gotonode=abc&viewmode=11&hide=31"
+
+
+def test_rewrite_mesh_html_bloqueia_dashboard_e_links_raiz():
+    from app.api.meshcentral import _rewrite_mesh_html
+
+    rewritten = _rewrite_mesh_html(
+        "<head></head><body><a href='/Operion/'>Home</a></body>",
+        "https://mesh.empresa.local/Operion",
+        base_path="/Operion",
+    )
+    assert "#masthead,#leftbar,#footer,#p1,#p2,#p3,#p4,#p5{display:none!important;}" in rewritten
+    assert "gotonode=" in rewritten
+    assert "window.go" in rewritten
+    assert "n>=1&&n<=5" in rewritten
 
 
 def test_sync_skips_unchanged_user_mesh_links(db_session):
@@ -1283,3 +1416,159 @@ def test_desinstalar_software_e_registro_b64(client, db_session, admin_token):
     assert r_reg.status_code == 200
     assert r_reg.json()["subkeys"] == ["Policies", "Run"]
     assert r_reg.json()["values"] == [{"name": "Versão", "type": "String", "value": "1.0"}]
+
+
+def test_rewrite_mesh_js_reescreve_mstscrelay_e_outros_relays_sem_duplicar():
+    from app.api.meshcentral import _rewrite_mesh_js
+
+    js = (
+        "var a = '/Operion/mstscrelay.ashx?c=1';"
+        "var b = \"/mstscrelay.ashx?c=2\";"
+        "var c = '/mstscrelay.ashx';"
+        "var d = '/mstsc/relay.ashx?x=1';"
+        "var e = '/sshrelay.ashx';"
+        "var f = \"/webrelay.ashx\";"
+        "var g = '/api/meshcentral/proxy/mstscrelay.ashx';"
+    )
+    rewritten = _rewrite_mesh_js(js, base_path="/Operion")
+    assert "'/api/meshcentral/proxy/mstscrelay.ashx?c=1'" in rewritten
+    assert '"/api/meshcentral/proxy/mstscrelay.ashx?c=2"' in rewritten
+    assert "'/api/meshcentral/proxy/mstscrelay.ashx'" in rewritten
+    assert "'/api/meshcentral/proxy/mstsc/relay.ashx?x=1'" in rewritten
+    assert "'/api/meshcentral/proxy/sshrelay.ashx'" in rewritten
+    assert '"/api/meshcentral/proxy/webrelay.ashx"' in rewritten
+    assert "/api/meshcentral/proxy/api/meshcentral/proxy/" not in rewritten
+
+
+def test_rewrite_mesh_html_injeta_websocket_wrapper_com_base_prefix():
+    from app.api.meshcentral import _rewrite_mesh_html
+
+    rewritten = _rewrite_mesh_html(
+        "<head></head><body><a href='/Operion/'>Home</a></body>",
+        "https://mesh.empresa.local/Operion",
+        base_path="/Operion",
+    )
+    assert 'var basePrefix="/Operion";' in rewritten
+    assert "window.WebSocket=WrappedWS;" in rewritten
+    assert "u.protocol=(window.location.protocol==='https:'?'wss:':'ws:');" in rewritten
+    assert "u.host=window.location.host;" in rewritten
+    assert "u.pathname.indexOf('/api/meshcentral/proxy/')!==0" in rewritten
+    assert "u.pathname='/api/meshcentral/proxy'" in rewritten
+    assert "#masthead,#leftbar,#footer,#p1,#p2,#p3,#p4,#p5{display:none!important;}" in rewritten
+    assert "navigator,'clipboard'" in rewritten
+    assert "window.go" in rewritten
+
+
+def test_strip_base_path_e_proxy_http_nao_duplicam_dominio(client, db_session):
+    from unittest.mock import AsyncMock
+    from app.api.meshcentral import _strip_meshcentral_base_path
+
+    assert _strip_meshcentral_base_path("Operion/mstscrelay.ashx", "/Operion") == "mstscrelay.ashx"
+    assert _strip_meshcentral_base_path("operion/mstsc/relay.ashx", "/Operion") == "mstsc/relay.ashx"
+    assert _strip_meshcentral_base_path("Operion", "/Operion") == ""
+    assert _strip_meshcentral_base_path("scripts/mstsc.js", "/Operion") == "scripts/mstsc.js"
+
+    _seed_meshcentral_enabled(db_session)
+    rec = db_session.query(PluginConfigModel).filter(PluginConfigModel.plugin_key == "meshcentral").first()
+    cfg_data = json.loads(rec.config_json)
+    cfg_data["domain"] = "Operion"
+    rec.config_json = json.dumps(cfg_data)
+    db_session.commit()
+
+    _, _, token = _create_user_with_group(
+        db_session,
+        "rdphttp@empresa.com",
+        "Suporte RDP HTTP",
+        "MESHCENTRAL_DESKTOP",
+    )
+
+    upstream_resp = MagicMock()
+    upstream_resp.status_code = 200
+    upstream_resp.content = b"ok"
+    upstream_resp.text = "ok"
+    upstream_resp.headers = MagicMock()
+    upstream_resp.headers.items.return_value = [("content-type", "text/plain")]
+    upstream_resp.headers.get.side_effect = lambda k, default="": (
+        "text/plain" if k.lower() == "content-type" else default
+    )
+    upstream_resp.headers.get_list.return_value = []
+
+    mock_client = MagicMock()
+    mock_client.is_closed = False
+    mock_client.request = AsyncMock(return_value=upstream_resp)
+
+    client.cookies.set("operion_mesh_proxy", token)
+    with patch("app.api.meshcentral._get_proxy_http_client", return_value=mock_client):
+        resp = client.get("/api/meshcentral/proxy/Operion/mstscrelay.ashx?c=abc")
+
+    assert resp.status_code == 200
+    assert mock_client.request.call_args.kwargs["url"] == "https://mesh.empresa.local/Operion/mstscrelay.ashx?c=abc"
+
+
+def test_websocket_mstscrelay_rotas_e_relay_bidirecional(client, db_session):
+    import asyncio
+
+    _seed_meshcentral_enabled(db_session)
+    rec = db_session.query(PluginConfigModel).filter(PluginConfigModel.plugin_key == "meshcentral").first()
+    cfg_data = json.loads(rec.config_json)
+    cfg_data["domain"] = "Operion"
+    rec.config_json = json.dumps(cfg_data)
+    db_session.commit()
+
+    _, _, token = _create_user_with_group(
+        db_session,
+        "rdpws@empresa.com",
+        "Suporte RDP WS",
+        "MESHCENTRAL_DESKTOP",
+    )
+
+    captured_urls = []
+    sent_to_upstream = []
+
+    class FakeUpstreamWS:
+        def __init__(self):
+            self._incoming = [
+                "hello-from-mesh",
+                b"\x03\x00\x00\x0b",
+            ]
+            self._closed = False
+
+        async def send(self, data):
+            sent_to_upstream.append(data)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._incoming:
+                return self._incoming.pop(0)
+            await asyncio.sleep(0.05)
+            raise StopAsyncIteration
+
+    class FakeConnectCM:
+        def __init__(self, url, **_kwargs):
+            captured_urls.append(url)
+            self.ws = FakeUpstreamWS()
+
+        async def __aenter__(self):
+            return self.ws
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    client.cookies.set("operion_mesh_proxy", token)
+    for ws_path in (
+        "/mstscrelay.ashx?c=tok",
+        "/Operion/mstscrelay.ashx?c=tok",
+        "/api/meshcentral/proxy/Operion/mstscrelay.ashx?c=tok",
+    ):
+        sent_to_upstream.clear()
+        with patch("app.api.meshcentral.websockets.connect", side_effect=FakeConnectCM):
+            with client.websocket_connect(ws_path) as ws:
+                assert ws.receive_text() == "hello-from-mesh"
+                assert ws.receive_bytes() == b"\x03\x00\x00\x0b"
+                ws.send_text("rdp-init")
+                ws.send_bytes(b"\x01\x02")
+        assert captured_urls[-1] == "wss://mesh.empresa.local/Operion/mstscrelay.ashx?c=tok"
+        assert "rdp-init" in sent_to_upstream
+        assert b"\x01\x02" in sent_to_upstream

@@ -24,6 +24,11 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           ws: true,
         },
+        '^/(?!api/)(?:[^/]+/)?(?:control|meshrelay|mstscrelay|sshrelay|webrelay|mstsc/relay)\\.ashx': {
+          target: env.VITE_API_PROXY_TARGET || env.VITE_API_URL || 'http://127.0.0.1:8000',
+          changeOrigin: true,
+          ws: true,
+        },
       },
     },
     test: {
