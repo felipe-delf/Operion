@@ -1572,3 +1572,25 @@ def test_websocket_mstscrelay_rotas_e_relay_bidirecional(client, db_session):
         assert captured_urls[-1] == "wss://mesh.empresa.local/Operion/mstscrelay.ashx?c=tok"
         assert "rdp-init" in sent_to_upstream
         assert b"\x01\x02" in sent_to_upstream
+
+
+def test_post_meshcentral_sync_executa_apenas_devices_e_agenda_usuarios_em_background(client, db_session, admin_token):
+    from app.api.meshcentral import reset_meshcentral_sync_cooldown
+
+    reset_meshcentral_sync_cooldown()
+    _seed_meshcentral_enabled(db_session)
+
+    with patch(
+        "app.api.meshcentral.sync_meshcentral_devices",
+        return_value={"synced_devices": 5, "lojas_count": 2, "synced_users": 0},
+    ) as mock_sync, patch("app.api.meshcentral._sync_meshcentral_users_background") as mock_bg:
+        res = client.post(
+            "/api/meshcentral/sync?force=true",
+            headers=_auth_header(admin_token),
+        )
+
+    assert res.status_code == 200
+    assert res.json()["synced_devices"] == 5
+    mock_sync.assert_called_once()
+    assert mock_sync.call_args.kwargs.get("sync_users") is False
+    mock_bg.assert_called_once_with()
