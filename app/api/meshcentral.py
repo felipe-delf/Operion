@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 import httpx
 import jwt
 import websockets
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy import case
 from sqlalchemy.orm import Session
@@ -45,6 +45,7 @@ from app.services.meshcentral import (
     run_meshcentral_console_command,
     run_meshcentral_powershell,
     sync_meshcentral_devices,
+    sync_meshcentral_user_memberships,
 )
 
 router = APIRouter()
@@ -261,8 +262,21 @@ def obter_dispositivo_meshcentral(
     return data
 
 
+def _sync_meshcentral_users_background() -> None:
+    from app.core.database import SessionLocal
+
+    bg_db = SessionLocal()
+    try:
+        sync_meshcentral_user_memberships(bg_db)
+    except Exception as exc:
+        logger.warning("[MeshSync] Falha ao sincronizar permissões de usuários em background: %s", exc)
+    finally:
+        bg_db.close()
+
+
 @router.post("/meshcentral/sync", tags=["MeshCentral"])
 def sincronizar_dispositivos_meshcentral(
+    background_tasks: BackgroundTasks,
     force: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
@@ -285,9 +299,10 @@ def sincronizar_dispositivos_meshcentral(
                 and (time.monotonic() - _last_sync_at) < cooldown
             ):
                 return {**_last_sync_result, "cached": True}
-            result = sync_meshcentral_devices(db)
+            result = sync_meshcentral_devices(db, sync_users=False)
             _last_sync_result = dict(result)
             _last_sync_at = time.monotonic()
+            background_tasks.add_task(_sync_meshcentral_users_background)
             return result
     except MeshCentralConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -627,10 +627,17 @@ def _sync_user_store_memberships(
         processed_mesh_ids.add(mesh_id)
         links = mesh.get("links")
         if isinstance(links, dict):
-            current_rights = (links.get(mesh_user_id) or {}).get("rights")
+            user_link = links.get(mesh_user_id)
+            if user_link is None:
+                lower_id = mesh_user_id.lower()
+                user_link = next(
+                    (v for k, v in links.items() if isinstance(k, str) and k.lower() == lower_id),
+                    None,
+                )
+            current_rights = user_link.get("rights") if isinstance(user_link, dict) else None
             if mesh_rights and current_rights == mesh_rights:
                 continue
-            if not mesh_rights and mesh_user_id not in links:
+            if not mesh_rights and user_link is None:
                 continue
         action = "addmeshuser" if mesh_rights else "removemeshuser"
         membership_request = {
@@ -973,7 +980,7 @@ def build_device_view_url(
     return f"{prefix}/?{urlencode(params, safe='@$')}"
 
 
-def sync_meshcentral_devices(db) -> dict:
+def sync_meshcentral_devices(db, sync_users: bool = True) -> dict:
     """
     Sincroniza dispositivos do MeshCentral para `mesh_devices` sem criar nem alterar grupos no MeshCentral.
     Relaciona grupos no padrão LOJA_NUMERO às lojas cadastradas no Operion.
@@ -1111,10 +1118,27 @@ def sync_meshcentral_devices(db) -> dict:
 
     db.commit()
 
+    synced_users = 0
+    if sync_users and meshes_by_id:
+        synced_users = sync_meshcentral_user_memberships(db, cfg=cfg, meshes_list=list(meshes_by_id.values()))
+
+    return {
+        "synced_devices": synced_count,
+        "lojas_count": len(matched_lojas),
+        "synced_users": synced_users,
+    }
+
+
+def sync_meshcentral_user_memberships(
+    db,
+    cfg: dict | None = None,
+    meshes_list: list[dict] | None = None,
+) -> int:
+    """Sincroniza permissões dos usuários ativos nos grupos LOJA_NUMERO no MeshCentral."""
     from app.core.security import get_user_effective_permissions
     from app.models.user import UserModel
 
-    synced_users = 0
+    cfg = cfg or get_meshcentral_runtime_config(db)
     active_mesh_users = (
         db.query(UserModel)
         .filter(
@@ -1133,28 +1157,28 @@ def sync_meshcentral_devices(db) -> dict:
         if rights:
             users_to_sync.append((u.meshcentral_username.strip().lower(), rights))
 
-    if users_to_sync and meshes_by_id:
-        user_ws = None
-        try:
-            user_ws = _open_meshcentral_ws(cfg, timeout=12.0)
-            meshes_list = list(meshes_by_id.values())
-            for mesh_username, rights in users_to_sync:
-                _sync_user_store_memberships(
-                    user_ws, cfg, mesh_username, rights, meshes_list
-                )
-                synced_users += 1
-        finally:
-            if user_ws is not None:
-                try:
-                    user_ws.close()
-                except Exception:
-                    pass
+    if not users_to_sync:
+        return 0
 
-    return {
-        "synced_devices": synced_count,
-        "lojas_count": len(matched_lojas),
-        "synced_users": synced_users,
-    }
+    synced_users = 0
+    ws = None
+    try:
+        ws = _open_meshcentral_ws(cfg, timeout=12.0)
+        if meshes_list is None:
+            meshes_resp = _meshcentral_request(ws, {"action": "meshes"}, "meshes")
+            meshes_list = [m for m in (meshes_resp.get("meshes") or []) if m.get("_id")]
+        if not meshes_list:
+            return 0
+        for mesh_username, rights in users_to_sync:
+            _sync_user_store_memberships(ws, cfg, mesh_username, rights, meshes_list)
+            synced_users += 1
+    finally:
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+    return synced_users
 
 
 def run_meshcentral_console_command(
