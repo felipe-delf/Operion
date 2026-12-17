@@ -7,7 +7,7 @@ from app.models.script import ScriptModel
 from app.models.user import UserModel
 from app.models.execution_log import ExecutionLogModel
 from app.schemas.script_schema import ScriptCreate, ScriptResponse, ExecutionLogResponse, ExecutionLogPage
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_user_effective_permissions, require_permission
 from app.core.telemetry import capture_current_span_link
 from app.services.worker import run_script_task, run_store_scan, run_broadcast_task, ACTIVE_JOBS, OdbcWorker
 from app.models.audit import AuditRuleModel
@@ -22,8 +22,7 @@ router = APIRouter()
 
 @router.post("/scripts/", response_model=ScriptResponse, tags=["Admin - Scripts"])
 def criar_script(script: ScriptCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    if "GERENCIAR_COFRE" not in current_user.get("permissions", ""):
-        raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para criar scripts no cofre.")
+    require_permission("GERENCIAR_COFRE", current_user, db, "Acesso negado. Você não tem permissão para criar scripts no cofre.")
     db_script = db.query(ScriptModel).filter(ScriptModel.nome == script.nome).first()
     if db_script:
         raise HTTPException(status_code=400, detail="Script com este nome já existe.")
@@ -40,7 +39,7 @@ def criar_script(script: ScriptCreate, db: Session = Depends(get_db), current_us
 def listar_scripts(apenas_publicados: bool = False, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     user = db.query(UserModel).filter(UserModel.id == current_user["id"]).first()
 
-    if "GERENCIAR_COFRE" in current_user.get("permissions", ""):
+    if "GERENCIAR_COFRE" in get_user_effective_permissions(current_user, db):
         query = db.query(ScriptModel)
         if apenas_publicados:
             query = query.filter(ScriptModel.publicado == True)
@@ -56,17 +55,22 @@ def listar_scripts(apenas_publicados: bool = False, db: Session = Depends(get_db
 
 
 @router.get("/scripts/{script_id}", response_model=ScriptResponse, tags=["Usuários e Admin - Scripts"])
-def buscar_script(script_id: int, db: Session = Depends(get_db)):
+def buscar_script(script_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     script = db.query(ScriptModel).filter(ScriptModel.id == script_id).first()
     if not script:
         raise HTTPException(status_code=404, detail="Script não encontrado")
+    perms = get_user_effective_permissions(current_user, db)
+    if "GERENCIAR_COFRE" not in perms:
+        user = db.query(UserModel).filter(UserModel.id == current_user["id"]).first()
+        permitidos = {s.id for s in user.scripts_permitidos} if user and user.scripts_permitidos else set()
+        if not script.publicado or script.id not in permitidos:
+            raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para acessar este script.")
     return script
 
 
 @router.put("/scripts/{script_id}", response_model=ScriptResponse, tags=["Admin - Scripts"])
 def atualizar_script(script_id: int, req: ScriptCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    if "GERENCIAR_COFRE" not in current_user.get("permissions", ""):
-        raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para editar scripts.")
+    require_permission("GERENCIAR_COFRE", current_user, db, "Acesso negado. Você não tem permissão para editar scripts.")
 
     script = db.query(ScriptModel).filter(ScriptModel.id == script_id).first()
     if not script:
@@ -91,8 +95,7 @@ def atualizar_script(script_id: int, req: ScriptCreate, db: Session = Depends(ge
 
 @router.delete("/scripts/{script_id}", tags=["Admin - Scripts"])
 def deletar_script(script_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    if "GERENCIAR_COFRE" not in current_user.get("permissions", ""):
-        raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para deletar scripts.")
+    require_permission("GERENCIAR_COFRE", current_user, db, "Acesso negado. Você não tem permissão para deletar scripts.")
 
     script = db.query(ScriptModel).filter(ScriptModel.id == script_id).first()
     if not script:
@@ -174,10 +177,9 @@ def executar_script(
         raise HTTPException(status_code=404, detail="Script não encontrado no Cofre")
 
     # Validação de Segurança
-    if "EXECUTAR_SCRIPT" not in current_user.get("permissions", ""):
-        raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para executar scripts.")
+    perms = require_permission("EXECUTAR_SCRIPT", current_user, db, "Acesso negado. Você não tem permissão para executar scripts.")
 
-    if "GERENCIAR_COFRE" not in current_user.get("permissions", ""):
+    if "GERENCIAR_COFRE" not in perms:
         user = db.query(UserModel).filter(UserModel.id == current_user["id"]).first()
         scripts_permitidos = [s.id for s in user.scripts_permitidos]
         if script_id not in scripts_permitidos:
@@ -234,8 +236,7 @@ def executar_broadcast(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user)
 ):
-    if "EXECUTAR_BROADCAST" not in current_user.get("permissions", ""):
-        raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para disparar broadcast.")
+    require_permission("EXECUTAR_BROADCAST", current_user, db, "Acesso negado. Você não tem permissão para disparar broadcast.")
     
     script_id = req.get("script_id")
     script = db.query(ScriptModel).filter(ScriptModel.id == script_id).first()
@@ -367,8 +368,7 @@ def listar_logs_execucao(
     current_user: dict = Depends(get_current_user)
 ):
     """Histórico paginado e filtrável das execuções."""
-    if "VER_LOGS" not in current_user.get("permissions", ""):
-        raise HTTPException(status_code=403, detail="Acesso negado. Você não tem permissão para visualizar os logs de execução.")
+    require_permission("VER_LOGS", current_user, db, "Acesso negado. Você não tem permissão para visualizar os logs de execução.")
     page = max(page, 1)
     page_size = min(max(page_size, 1), 100)
     query = db.query(ExecutionLogModel)
@@ -399,7 +399,7 @@ def listar_logs_execucao(
 
 
 @router.get("/execucoes/{job_id}/status", tags=["Execução ODBC"])
-def status_execucao(job_id: str):
+def status_execucao(job_id: str, current_user: dict = Depends(get_current_user)):
     if job_id not in ACTIVE_JOBS:
         raise HTTPException(status_code=404, detail="Job não encontrado")
     return ACTIVE_JOBS[job_id]

@@ -207,13 +207,23 @@ def get_user_effective_permissions(current_user: dict, db) -> set[str]:
     return perms
 
 
-def require_meshcentral_permission(permission_key: str, current_user: dict, db) -> set[str]:
-    """Valida se o usuário possui a permissão específica do MeshCentral; lança HTTP 403 caso contrário."""
+def require_permission(
+    permission_key: str,
+    current_user: dict,
+    db,
+    detail: str | None = None,
+) -> set[str]:
+    """Valida se o usuário possui a permissão informada em tempo real no banco; lança HTTP 403 caso contrário."""
     perms = get_user_effective_permissions(current_user, db)
     if permission_key not in perms:
         raise HTTPException(
             status_code=403,
-            detail=f"Acesso negado. Permissão '{permission_key}' necessária para esta funcionalidade.",
+            detail=detail or f"Acesso negado. Permissão '{permission_key}' necessária para esta funcionalidade.",
         )
     return perms
+
+
+def require_meshcentral_permission(permission_key: str, current_user: dict, db) -> set[str]:
+    """Valida se o usuário possui a permissão específica do MeshCentral; lança HTTP 403 caso contrário."""
+    return require_permission(permission_key, current_user, db)
 
