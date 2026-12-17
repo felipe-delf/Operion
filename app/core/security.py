@@ -2,10 +2,13 @@ from passlib.context import CryptContext
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
 import jwt
+
+from app.core.database import get_db
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -13,9 +16,14 @@ except ImportError:  # pragma: no cover - fallback when cryptography wheel is un
     Fernet = None
     InvalidToken = Exception
 
-SECRET_KEY = os.getenv("SECRET_KEY", "94b7e8d6f5c3a1b2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6")
+_DEFAULT_DEV_SECRET_KEY = "94b7e8d6f5c3a1b2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6"
+SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_DEV_SECRET_KEY)
+if SECRET_KEY == _DEFAULT_DEV_SECRET_KEY:
+    logging.getLogger("operion.security").warning(
+        "SECRET_KEY não definida no ambiente; utilizando chave padrão de desenvolvimento."
+    )
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "600")) * 24 # 24 hours
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))  # 24 hours
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -139,7 +147,7 @@ from fastapi.security import OAuth2PasswordBearer
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-def get_current_user(token: str = Depends(oauth2_scheme)):
+def get_current_user(token: str = Depends(oauth2_scheme), db=Depends(get_db)):
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         if payload.get("purpose") == "password_change":
@@ -150,7 +158,13 @@ def get_current_user(token: str = Depends(oauth2_scheme)):
         permissions = payload.get("permissions", "")
         if user_id is None:
             raise HTTPException(status_code=401, detail="Token inválido")
-        return {"id": user_id, "role": role, "email": email, "permissions": permissions}
+        from app.models.user import UserModel
+
+        user = db.query(UserModel).filter(UserModel.id == user_id).first()
+        if not user or not user.ativo:
+            raise HTTPException(status_code=401, detail="Usuário inativo ou inexistente")
+        resolved_role = user.grupo.nome if user.grupo else (user.role or role)
+        return {"id": user.id, "role": resolved_role, "email": user.email or email, "permissions": permissions}
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Token expirado ou inválido")
 
