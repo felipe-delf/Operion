@@ -2,10 +2,13 @@ from passlib.context import CryptContext
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
 import jwt
+
+from app.core.database import get_db
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -13,9 +16,14 @@ except ImportError:  # pragma: no cover - fallback when cryptography wheel is un
     Fernet = None
     InvalidToken = Exception
 
-SECRET_KEY = os.getenv("SECRET_KEY", "94b7e8d6f5c3a1b2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6")
+_DEFAULT_DEV_SECRET_KEY = "94b7e8d6f5c3a1b2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6"
+SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_DEV_SECRET_KEY)
+if SECRET_KEY == _DEFAULT_DEV_SECRET_KEY:
+    logging.getLogger("operion.security").warning(
+        "SECRET_KEY não definida no ambiente; utilizando chave padrão de desenvolvimento."
+    )
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "600")) * 24 # 24 hours
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))  # 24 hours
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -112,21 +120,51 @@ def create_access_token(data: dict):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
+
+def create_password_change_token(user_id: int, email: str) -> str:
+    """Gera token temporário (10 min) exclusivo para troca de senha obrigatória."""
+    expire = datetime.now(timezone.utc) + timedelta(minutes=10)
+    return jwt.encode(
+        {"sub": email, "id": user_id, "purpose": "password_change", "exp": expire},
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+
+
+def verify_password_change_token(token: str, expected_user_id: int) -> bool:
+    """Valida token temporário de troca de senha para o usuário informado."""
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return (
+            payload.get("purpose") == "password_change"
+            and payload.get("id") == expected_user_id
+        )
+    except jwt.PyJWTError:
+        return False
+
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-def get_current_user(token: str = Depends(oauth2_scheme)):
+def get_current_user(token: str = Depends(oauth2_scheme), db=Depends(get_db)):
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("purpose") == "password_change":
+            raise HTTPException(status_code=401, detail="Token inválido para acesso à API")
         user_id = payload.get("id")
         role    = payload.get("role")
         email   = payload.get("sub")  # "sub" guarda o e-mail no token
         permissions = payload.get("permissions", "")
         if user_id is None:
             raise HTTPException(status_code=401, detail="Token inválido")
-        return {"id": user_id, "role": role, "email": email, "permissions": permissions}
+        from app.models.user import UserModel
+
+        user = db.query(UserModel).filter(UserModel.id == user_id).first()
+        if not user or not user.ativo:
+            raise HTTPException(status_code=401, detail="Usuário inativo ou inexistente")
+        resolved_role = user.grupo.nome if user.grupo else (user.role or role)
+        return {"id": user.id, "role": resolved_role, "email": user.email or email, "permissions": permissions}
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Token expirado ou inválido")
 
@@ -183,13 +221,23 @@ def get_user_effective_permissions(current_user: dict, db) -> set[str]:
     return perms
 
 
-def require_meshcentral_permission(permission_key: str, current_user: dict, db) -> set[str]:
-    """Valida se o usuário possui a permissão específica do MeshCentral; lança HTTP 403 caso contrário."""
+def require_permission(
+    permission_key: str,
+    current_user: dict,
+    db,
+    detail: str | None = None,
+) -> set[str]:
+    """Valida se o usuário possui a permissão informada em tempo real no banco; lança HTTP 403 caso contrário."""
     perms = get_user_effective_permissions(current_user, db)
     if permission_key not in perms:
         raise HTTPException(
             status_code=403,
-            detail=f"Acesso negado. Permissão '{permission_key}' necessária para esta funcionalidade.",
+            detail=detail or f"Acesso negado. Permissão '{permission_key}' necessária para esta funcionalidade.",
         )
     return perms
+
+
+def require_meshcentral_permission(permission_key: str, current_user: dict, db) -> set[str]:
+    """Valida se o usuário possui a permissão específica do MeshCentral; lança HTTP 403 caso contrário."""
+    return require_permission(permission_key, current_user, db)
 

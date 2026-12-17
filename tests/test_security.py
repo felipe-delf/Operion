@@ -349,3 +349,103 @@ class TestInputSanitizationAndXss:
         assert res.json()["descricao"] == payload_xss
 
 
+class TestHardeningRegressoes:
+    """Testes de regressão para as correções de proteção de rotas e sessão."""
+
+    def test_mudar_senha_sem_token_retorna_401(self, client, admin_user):
+        res = client.post(
+            f"/api/auth/mudar_senha/{admin_user.id}",
+            json={"nova_senha": "Hacked@123"},
+        )
+        assert res.status_code == 401
+
+    def test_mudar_senha_outro_usuario_retorna_403(self, client, suporte_token, admin_user):
+        res = client.post(
+            f"/api/auth/mudar_senha/{admin_user.id}",
+            headers=auth_headers(suporte_token),
+            json={"nova_senha": "Hacked@123"},
+        )
+        assert res.status_code == 403
+
+    def test_mudar_senha_com_password_change_token_funciona_e_nao_acessa_api(
+        self, client, db_session, admin_group
+    ):
+        from app.models.user import UserModel
+        from app.core.security import get_password_hash
+
+        user = UserModel(
+            email="troca@teste.com",
+            senha_hash=get_password_hash("Temp@123"),
+            role="User",
+            grupo_id=admin_group.id,
+            ativo=True,
+            exige_troca_senha=True,
+        )
+        db_session.add(user)
+        db_session.commit()
+
+        login_res = client.post(
+            "/api/auth/login",
+            json={"email": "troca@teste.com", "senha": "Temp@123"},
+        )
+        assert login_res.status_code == 200
+        change_token = login_res.json()["password_change_token"]
+
+        # Token de troca de senha não pode acessar rotas normais da API
+        api_res = client.get("/api/scripts/", headers=auth_headers(change_token))
+        assert api_res.status_code == 401
+
+        # Mas pode concluir a troca obrigatória de senha
+        change_res = client.post(
+            f"/api/auth/mudar_senha/{user.id}",
+            headers=auth_headers(change_token),
+            json={"nova_senha": "NovaSenha@123"},
+        )
+        assert change_res.status_code == 200
+        assert "access_token" in change_res.json()
+
+    def test_rotas_scripts_id_e_execucoes_status_exigem_autenticacao(self, client):
+        assert client.get("/api/scripts/1").status_code == 401
+        assert client.get("/api/execucoes/job-inexistente/status").status_code == 401
+
+    def test_suporte_nao_lista_usuarios_nem_grupos(self, client, suporte_token):
+        assert client.get("/api/usuarios/", headers=auth_headers(suporte_token)).status_code == 403
+        assert client.get("/api/usuarios/grupos/", headers=auth_headers(suporte_token)).status_code == 403
+
+    def test_usuario_desativado_com_token_valido_recebe_401(
+        self, client, db_session, suporte_user, suporte_token
+    ):
+        suporte_user.ativo = False
+        db_session.commit()
+        res = client.get("/api/scripts/", headers=auth_headers(suporte_token))
+        assert res.status_code == 401
+
+    def test_permissao_revogada_em_grupo_bloqueia_imediatamente(
+        self, client, db_session, admin_group, suporte_user, suporte_token
+    ):
+        from app.models.user_group import UserGroupModel
+
+        grp = db_session.query(UserGroupModel).filter(UserGroupModel.id == suporte_user.grupo_id).first()
+        grp.permissoes = "VER_DASHBOARD,GERENCIAR_COFRE"
+        db_session.commit()
+
+        # Mesmo com token antigo (que não tinha GERENCIAR_COFRE), o RBAC em tempo real libera
+        ok_res = client.post(
+            "/api/scripts/",
+            headers=auth_headers(suporte_token),
+            json={"nome": "Script RBAC", "descricao": "ok", "sql_servidor": "SELECT 1", "publicado": True},
+        )
+        assert ok_res.status_code == 200
+
+        # Ao revogar a permissão no banco, o acesso é bloqueado imediatamente
+        grp.permissoes = "VER_DASHBOARD"
+        db_session.commit()
+        denied_res = client.post(
+            "/api/scripts/",
+            headers=auth_headers(suporte_token),
+            json={"nome": "Script RBAC 2", "descricao": "no", "sql_servidor": "SELECT 1", "publicado": True},
+        )
+        assert denied_res.status_code == 403
+
+
+

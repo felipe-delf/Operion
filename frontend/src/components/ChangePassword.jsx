@@ -12,8 +12,9 @@ export default function ChangePassword() {
   const { refreshPlugins } = usePlugins();
   const location = useLocation();
   const userId = location.state?.userId;
+  const passwordChangeToken = location.state?.passwordChangeToken;
 
-  if (!userId) {
+  if (!userId || !passwordChangeToken) {
     navigate('/');
     return null;
   }
@@ -28,7 +29,10 @@ export default function ChangePassword() {
     try {
       const res = await fetch(`${API}/api/auth/mudar_senha/${userId}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${passwordChangeToken}`
+        },
         body: JSON.stringify({ nova_senha: senha })
       });
       

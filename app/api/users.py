@@ -10,7 +10,7 @@ from app.models.user import UserModel
 from app.models.user_group import UserGroupModel
 from app.models.script import ScriptModel
 from app.schemas.user_schema import UserCreate, UserResponse, UserUpdate, UserGroupCreate, UserGroupResponse
-from app.core.security import get_password_hash, get_current_user
+from app.core.security import get_password_hash, get_current_user, require_permission
 from app.services.meshcentral import (
     MeshCentralConfigError,
     is_meshcentral_plugin_enabled,
@@ -25,12 +25,13 @@ router = APIRouter()
 logger = logging.getLogger("operion.users")
 _group_sync_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="group-sync")
 
-def check_gerenciar_equipe(current_user: dict):
-    if "GERENCIAR_EQUIPE" not in current_user.get("permissions", ""):
-        raise HTTPException(
-            status_code=403,
-            detail="Acesso negado. Você não tem permissão para gerenciar a equipe."
-        )
+def check_gerenciar_equipe(current_user: dict, db=None):
+    require_permission(
+        "GERENCIAR_EQUIPE",
+        current_user,
+        db,
+        "Acesso negado. Você não tem permissão para gerenciar a equipe.",
+    )
 
 
 def _sync_meshcentral_users_for_group(group_id: int, db: Session) -> None:
@@ -109,11 +110,12 @@ def check_circular_parent(grupo_id: int, parent_id: int, db: Session) -> bool:
 
 @router.get("/grupos/", response_model=List[UserGroupResponse], tags=["Admin - Grupos"])
 def listar_grupos(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    check_gerenciar_equipe(current_user, db)
     return db.query(UserGroupModel).all()
 
 @router.post("/grupos/", response_model=UserGroupResponse, tags=["Admin - Grupos"])
 def criar_grupo(req: UserGroupCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     existente = db.query(UserGroupModel).filter(UserGroupModel.nome == req.nome).first()
     if existente:
         raise HTTPException(status_code=400, detail="Já existe um grupo com este nome.")
@@ -141,7 +143,7 @@ def editar_grupo(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     grupo = db.query(UserGroupModel).filter(UserGroupModel.id == grupo_id).first()
     if not grupo:
         raise HTTPException(status_code=404, detail="Grupo não encontrado")
@@ -171,7 +173,7 @@ def editar_grupo(
 
 @router.delete("/grupos/{grupo_id}", tags=["Admin - Grupos"])
 def deletar_grupo(grupo_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     grupo = db.query(UserGroupModel).filter(UserGroupModel.id == grupo_id).first()
     if not grupo:
         raise HTTPException(status_code=404, detail="Grupo não encontrado")
@@ -206,11 +208,12 @@ def deletar_grupo(grupo_id: int, db: Session = Depends(get_db), current_user: di
 
 @router.get("/", response_model=List[UserResponse], tags=["Admin - Usuários"])
 def listar_usuarios(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    check_gerenciar_equipe(current_user, db)
     return db.query(UserModel).all()
 
 @router.post("/", response_model=UserResponse, tags=["Admin - Usuários"])
 def criar_usuario(req: UserCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     email = req.email.strip().lower()
     user_db = db.query(UserModel).filter(func.lower(UserModel.email) == email).first()
     if user_db:
@@ -238,7 +241,7 @@ def criar_usuario(req: UserCreate, db: Session = Depends(get_db), current_user: 
 
 @router.put("/{user_id}/resetar_senha", tags=["Admin - Usuários"])
 def resetar_senha(user_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Usuário não encontrado")
@@ -250,7 +253,7 @@ def resetar_senha(user_id: int, db: Session = Depends(get_db), current_user: dic
 
 @router.put("/{user_id}", response_model=UserResponse, tags=["Admin - Usuários"])
 def editar_usuario(user_id: int, req: UserUpdate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Usuário não encontrado")
@@ -293,6 +296,8 @@ def editar_usuario(user_id: int, req: UserUpdate, db: Session = Depends(get_db),
 
 @router.get("/{user_id}/permissoes", tags=["Admin - Usuários"])
 def listar_permissoes(user_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    if current_user.get("id") != user_id:
+        check_gerenciar_equipe(current_user, db)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Usuário não encontrado")
@@ -300,7 +305,7 @@ def listar_permissoes(user_id: int, db: Session = Depends(get_db), current_user:
 
 @router.post("/{user_id}/permissoes", tags=["Admin - Usuários"])
 def salvar_permissoes(user_id: int, req: PermissionsUpdate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    check_gerenciar_equipe(current_user)
+    check_gerenciar_equipe(current_user, db)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Usuário não encontrado")

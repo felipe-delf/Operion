@@ -7,7 +7,7 @@ import os
 import time
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_permission
 from app.core.telemetry import (
     capture_current_span_link,
     change_active_jobs,
@@ -149,6 +149,7 @@ def iniciar_scan(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user)
 ):
+    require_permission("VER_DASHBOARD", current_user, db, "Acesso negado. Permissão 'VER_DASHBOARD' necessária.")
     if loja_id in (990, 900):
         raise HTTPException(status_code=400, detail="Acesso restrito para esta loja.")
     if loja_id in _scan_running:

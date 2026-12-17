@@ -1,11 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models.user import UserModel
 from app.models.user_group import UserGroupModel
 from app.schemas.user_schema import LoginRequest, ChangePasswordRequest
-from app.core.security import verify_password, create_access_token, get_password_hash
+from app.core.security import (
+    ALGORITHM,
+    SECRET_KEY,
+    create_access_token,
+    create_password_change_token,
+    get_password_hash,
+    verify_password,
+    verify_password_change_token,
+)
 from app.core.rate_limit import check_login_allowed, clear_login_failures, register_login_failure
+import jwt
 
 def obter_permissoes_recursivas(grupo, db: Session) -> str:
     if not grupo:
@@ -61,6 +70,7 @@ def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)):
         return {
             "require_password_change": True,
             "user_id": user.id,
+            "password_change_token": create_password_change_token(user.id, user.email),
             "message": "Ação Necessária: Redefina sua senha."
         }
 
@@ -92,10 +102,35 @@ def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)):
     }
 
 @router.post("/mudar_senha/{user_id}", tags=["Autenticação"])
-def mudar_senha(user_id: int, req: ChangePasswordRequest, db: Session = Depends(get_db)):
+def mudar_senha(
+    user_id: int,
+    req: ChangePasswordRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Autenticação obrigatória para alterar a senha.")
+    raw_token = authorization.split(" ", 1)[1].strip()
+
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Usuário não encontrado")
+    if not user.ativo:
+        raise HTTPException(status_code=403, detail="Usuário inativo. Contate o administrador.")
+
+    authorized = False
+    if user.exige_troca_senha and verify_password_change_token(raw_token, user_id):
+        authorized = True
+    else:
+        try:
+            payload = jwt.decode(raw_token, SECRET_KEY, algorithms=[ALGORITHM])
+            if payload.get("purpose") != "password_change" and payload.get("id") == user_id:
+                authorized = True
+        except jwt.PyJWTError:
+            authorized = False
+
+    if not authorized:
+        raise HTTPException(status_code=403, detail="Token inválido ou sem permissão para alterar esta senha.")
     
     user.senha_hash = get_password_hash(req.nova_senha)
     user.exige_troca_senha = False
