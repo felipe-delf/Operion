@@ -1,6 +1,7 @@
 import asyncio
 import base64
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import inspect
 import json
 import logging
@@ -15,12 +16,13 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 import httpx
 import jwt
 import websockets
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.telemetry import submit_with_context
 from app.core.security import (
     ALGORITHM,
     MESHCENTRAL_PERMISSION_KEYS,
@@ -263,6 +265,9 @@ def obter_dispositivo_meshcentral(
     return data
 
 
+_mesh_sync_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mesh-sync")
+
+
 def _sync_meshcentral_users_background() -> None:
     from app.core.database import SessionLocal
 
@@ -277,7 +282,6 @@ def _sync_meshcentral_users_background() -> None:
 
 @router.post("/meshcentral/sync", tags=["MeshCentral"])
 def sincronizar_dispositivos_meshcentral(
-    background_tasks: BackgroundTasks,
     force: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
@@ -306,7 +310,7 @@ def sincronizar_dispositivos_meshcentral(
                 result = sync_meshcentral_devices(db)
             _last_sync_result = dict(result)
             _last_sync_at = time.monotonic()
-            background_tasks.add_task(_sync_meshcentral_users_background)
+            submit_with_context(_mesh_sync_executor, _sync_meshcentral_users_background)
             return result
     except MeshCentralConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

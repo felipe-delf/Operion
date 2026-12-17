@@ -498,3 +498,58 @@ def test_meshcentral_sync_cooldown_and_force(client, admin_token, monkeypatch):
         assert sync_calls["count"] == 2
     finally:
         meshcentral_api.reset_meshcentral_sync_cooldown()
+
+
+def test_agent_scan_dispatches_via_thread_pool(client, admin_token, monkeypatch):
+    from app.api import agent as agent_api
+
+    dispatched = []
+
+    def fake_submit(executor, fn, *args, **kwargs):
+        dispatched.append((executor, fn, args, kwargs))
+        return None
+
+    monkeypatch.setattr(agent_api, "submit_with_context", fake_submit)
+    agent_api._scan_running.discard(10)
+    try:
+        res = client.post(
+            "/api/agentes/scan/10",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert res.status_code == 200
+        assert res.json()["status"] == "iniciado"
+        assert len(dispatched) == 1
+        assert dispatched[0][0] is agent_api._scan_executor
+        assert dispatched[0][1] is agent_api._run_scan_background
+        assert dispatched[0][2][0] == 10
+    finally:
+        agent_api._scan_running.discard(10)
+
+
+def test_meshcentral_sync_dispatches_users_via_thread_pool(client, admin_token, monkeypatch):
+    from app.api import meshcentral as meshcentral_api
+
+    meshcentral_api.reset_meshcentral_sync_cooldown()
+    dispatched = []
+
+    def fake_sync(db, sync_users=True):
+        return {"synced": 1, "sync_users": sync_users}
+
+    def fake_submit(executor, fn, *args, **kwargs):
+        dispatched.append((executor, fn, args, kwargs))
+        return None
+
+    monkeypatch.setattr(meshcentral_api, "sync_meshcentral_devices", fake_sync)
+    monkeypatch.setattr(meshcentral_api, "submit_with_context", fake_submit)
+    try:
+        res = client.post(
+            "/api/meshcentral/sync?force=true",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert res.status_code == 200
+        assert res.json()["synced"] == 1
+        assert len(dispatched) == 1
+        assert dispatched[0][0] is meshcentral_api._mesh_sync_executor
+        assert dispatched[0][1] is meshcentral_api._sync_meshcentral_users_background
+    finally:
+        meshcentral_api.reset_meshcentral_sync_cooldown()

@@ -1069,25 +1069,40 @@ def sync_meshcentral_devices(db, sync_users: bool = True) -> dict:
 
         existing = existing_by_node_id.get(node_id)
         if existing:
-            updates.append(
-                {
-                    "id": existing.id,
-                    "group_name": group_name,
-                    "loja_id": loja_id,
-                    "name": name,
-                    "tipo": classify_mesh_device(name, os_version, existing.tipo),
-                    "caixa_id": (
-                        existing.caixa_id
-                        if existing.caixa_id is not None
-                        else extract_device_number(name)
-                    ),
-                    "ip": ip or existing.ip,
-                    "online": online,
-                    "last_seen": now if online else existing.last_seen,
-                    "synced_at": now,
-                    "os_version": os_version if os_version else existing.os_version,
-                }
+            new_tipo = classify_mesh_device(name, os_version, existing.tipo)
+            new_caixa_id = (
+                existing.caixa_id
+                if existing.caixa_id is not None
+                else extract_device_number(name)
             )
+            new_ip = ip or existing.ip
+            new_os_version = os_version if os_version else existing.os_version
+            changed = (
+                existing.group_name != group_name
+                or existing.loja_id != loja_id
+                or existing.name != name
+                or existing.tipo != new_tipo
+                or existing.caixa_id != new_caixa_id
+                or existing.ip != new_ip
+                or bool(existing.online) != online
+                or existing.os_version != new_os_version
+            )
+            if changed:
+                updates.append(
+                    {
+                        "id": existing.id,
+                        "group_name": group_name,
+                        "loja_id": loja_id,
+                        "name": name,
+                        "tipo": new_tipo,
+                        "caixa_id": new_caixa_id,
+                        "ip": new_ip,
+                        "online": online,
+                        "last_seen": now if online else existing.last_seen,
+                        "synced_at": now,
+                        "os_version": new_os_version,
+                    }
+                )
         else:
             device = MeshDeviceModel(
                 node_id=node_id,
@@ -1115,6 +1130,10 @@ def sync_meshcentral_devices(db, sync_users: bool = True) -> dict:
         db.query(MeshDeviceModel).filter(
             ~MeshDeviceModel.node_id.in_(seen_node_ids)
         ).delete(synchronize_session=False)
+        db.query(MeshDeviceModel).update({"synced_at": now}, synchronize_session=False)
+        db.query(MeshDeviceModel).filter(MeshDeviceModel.online.is_(True)).update(
+            {"last_seen": now}, synchronize_session=False
+        )
 
     db.commit()
 

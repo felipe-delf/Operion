@@ -1597,3 +1597,98 @@ def test_post_meshcentral_sync_executa_apenas_devices_e_agenda_usuarios_em_backg
     assert res.json()["synced_devices"] == 5
     assert sync_calls == [False]
     mock_bg.assert_called_once_with()
+
+
+def test_sync_meshcentral_devices_skips_bulk_update_for_unchanged_devices(db_session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.models.mesh_device import MeshDeviceModel
+    from app.services import meshcentral as mesh_service
+
+    _seed_meshcentral_enabled(db_session)
+    old_ts = datetime.now(timezone.utc) - timedelta(hours=1)
+    dev_unchanged = MeshDeviceModel(
+        node_id="node//1",
+        group_name="LOJA_04",
+        loja_id=4,
+        name="04PDV01",
+        tipo="PDV",
+        caixa_id=1,
+        ip="192.168.4.11",
+        online=True,
+        last_seen=old_ts,
+        synced_at=old_ts,
+        os_version="Windows 11",
+    )
+    dev_changed = MeshDeviceModel(
+        node_id="node//2",
+        group_name="LOJA_04",
+        loja_id=4,
+        name="04PDV02",
+        tipo="PDV",
+        caixa_id=2,
+        ip="192.168.4.12",
+        online=False,
+        last_seen=old_ts,
+        synced_at=old_ts,
+        os_version="Windows 11",
+    )
+    db_session.add_all([dev_unchanged, dev_changed])
+    db_session.commit()
+
+    class FakeWS:
+        def __init__(self):
+            self._responses = [
+                json.dumps({"action": "meshes", "meshes": [{"_id": "mesh//4", "name": "LOJA_04"}]}),
+                json.dumps(
+                    {
+                        "action": "nodes",
+                        "nodes": {
+                            "mesh//4": [
+                                {
+                                    "_id": "node//1",
+                                    "name": "04PDV01",
+                                    "ip": "192.168.4.11",
+                                    "osdesc": "Windows 11",
+                                    "conn": 1,
+                                },
+                                {
+                                    "_id": "node//2",
+                                    "name": "04PDV02",
+                                    "ip": "192.168.4.12",
+                                    "osdesc": "Windows 11",
+                                    "conn": 1,
+                                },
+                            ]
+                        },
+                    }
+                ),
+            ]
+
+        def send(self, _payload):
+            pass
+
+        def recv(self):
+            return self._responses.pop(0) if self._responses else ""
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mesh_service, "_open_meshcentral_ws", lambda cfg, timeout=12.0: FakeWS())
+    bulk_calls = []
+    orig_bulk = db_session.bulk_update_mappings
+
+    def spy_bulk(mapper, mappings):
+        bulk_calls.append(list(mappings))
+        return orig_bulk(mapper, mappings)
+
+    monkeypatch.setattr(db_session, "bulk_update_mappings", spy_bulk)
+
+    result = mesh_service.sync_meshcentral_devices(db_session, sync_users=False)
+
+    assert result["synced_devices"] == 2
+    assert len(bulk_calls) == 1
+    assert [m["id"] for m in bulk_calls[0]] == [dev_changed.id]
+    db_session.refresh(dev_unchanged)
+    db_session.refresh(dev_changed)
+    assert dev_changed.online is True
+    assert dev_unchanged.synced_at.replace(tzinfo=None) > old_ts.replace(tzinfo=None)

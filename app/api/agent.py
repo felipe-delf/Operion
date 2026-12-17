@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from concurrent.futures import ThreadPoolExecutor
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import List
 from datetime import datetime
@@ -13,6 +14,7 @@ from app.core.telemetry import (
     get_tracer,
     record_job_duration,
     set_span_error,
+    submit_with_context,
 )
 from app.models.agent import PcStatusSnapshot
 from app.schemas.agent_schema import PcStatusResponse
@@ -21,6 +23,7 @@ from app.services.wmi_scanner import scan_store_pcs
 
 router = APIRouter()
 _tracer = get_tracer("operion.agent")
+_scan_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pc-scan")
 
 # Cache em memória para evitar scans simultâneos da mesma loja
 _scan_running: set = set()
@@ -143,7 +146,6 @@ def _run_scan_background(loja_id: int, otel_links: list | None = None):
 )
 def iniciar_scan(
     loja_id: int,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user)
 ):
@@ -154,7 +156,7 @@ def iniciar_scan(
 
     _scan_running.add(loja_id)
     otel_links = capture_current_span_link()
-    background_tasks.add_task(_run_scan_background, loja_id, otel_links)
+    submit_with_context(_scan_executor, _run_scan_background, loja_id, otel_links)
     return {"status": "iniciado", "message": f"Scan WMI da loja {loja_id} iniciado em background."}
 
 
