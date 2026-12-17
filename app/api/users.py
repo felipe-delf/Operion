@@ -1,9 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 import logging
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy import func
 from typing import List
 from app.core.database import SessionLocal, get_db
+from app.core.telemetry import submit_with_context
 from app.models.user import UserModel
 from app.models.user_group import UserGroupModel
 from app.models.script import ScriptModel
@@ -21,6 +23,7 @@ class PermissionsUpdate(BaseModel):
 
 router = APIRouter()
 logger = logging.getLogger("operion.users")
+_group_sync_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="group-sync")
 
 def check_gerenciar_equipe(current_user: dict):
     if "GERENCIAR_EQUIPE" not in current_user.get("permissions", ""):
@@ -135,7 +138,6 @@ def criar_grupo(req: UserGroupCreate, db: Session = Depends(get_db), current_use
 def editar_grupo(
     grupo_id: int,
     req: UserGroupCreate,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
@@ -164,7 +166,7 @@ def editar_grupo(
     db.commit()
     db.refresh(grupo)
     if is_meshcentral_plugin_enabled(db):
-        background_tasks.add_task(_sync_meshcentral_users_for_group_background, grupo.id, db.get_bind())
+        submit_with_context(_group_sync_executor, _sync_meshcentral_users_for_group_background, grupo.id, db.get_bind())
     return grupo
 
 @router.delete("/grupos/{grupo_id}", tags=["Admin - Grupos"])

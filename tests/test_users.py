@@ -298,3 +298,28 @@ class TestUsuarios:
         assert "MESHCENTRAL_DESKTOP" in res.json()["permissoes"]
         bg_sync.assert_called_once()
         assert bg_sync.call_args.args[0] == suporte_group.id
+
+    def test_editar_grupo_despacha_sync_via_thread_pool(
+        self, client, admin_token, suporte_group
+    ):
+        from app.api import users as users_api
+
+        with patch("app.api.users.is_meshcentral_plugin_enabled", return_value=True), patch(
+            "app.api.users.submit_with_context"
+        ) as submit_mock:
+            res = client.put(
+                f"/api/usuarios/grupos/{suporte_group.id}",
+                headers=auth_headers(admin_token),
+                json={
+                    "nome": suporte_group.nome,
+                    "descricao": suporte_group.descricao,
+                    "permissoes": "VER_DASHBOARD,MESHCENTRAL_DESKTOP",
+                    "parent_id": suporte_group.parent_id,
+                },
+            )
+
+        assert res.status_code == 200
+        submit_mock.assert_called_once()
+        assert submit_mock.call_args.args[0] is users_api._group_sync_executor
+        assert submit_mock.call_args.args[1] is users_api._sync_meshcentral_users_for_group_background
+        assert submit_mock.call_args.args[2] == suporte_group.id
