@@ -112,6 +112,28 @@ def create_access_token(data: dict):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
+
+def create_password_change_token(user_id: int, email: str) -> str:
+    """Gera token temporário (10 min) exclusivo para troca de senha obrigatória."""
+    expire = datetime.now(timezone.utc) + timedelta(minutes=10)
+    return jwt.encode(
+        {"sub": email, "id": user_id, "purpose": "password_change", "exp": expire},
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+
+
+def verify_password_change_token(token: str, expected_user_id: int) -> bool:
+    """Valida token temporário de troca de senha para o usuário informado."""
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return (
+            payload.get("purpose") == "password_change"
+            and payload.get("id") == expected_user_id
+        )
+    except jwt.PyJWTError:
+        return False
+
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
 
@@ -120,6 +142,8 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 def get_current_user(token: str = Depends(oauth2_scheme)):
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("purpose") == "password_change":
+            raise HTTPException(status_code=401, detail="Token inválido para acesso à API")
         user_id = payload.get("id")
         role    = payload.get("role")
         email   = payload.get("sub")  # "sub" guarda o e-mail no token

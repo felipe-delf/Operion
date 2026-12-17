@@ -33,7 +33,9 @@ export default function Login() {
 
       if (res.ok) {
         if (data.require_password_change) {
-          navigate('/change-password', { state: { userId: data.user_id } });
+          navigate('/change-password', {
+            state: { userId: data.user_id, passwordChangeToken: data.password_change_token }
+          });
         } else {
           localStorage.setItem('token', data.access_token);
           localStorage.setItem('role', data.role);
