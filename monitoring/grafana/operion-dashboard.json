@@ -346,41 +346,69 @@
     },
     {
       "id": 19,
-      "type": "bargauge",
+      "type": "table",
       "title": "Rotas com Erros HTTP (4xx / 5xx nos últimos 15m)",
-      "description": "Quantidade de respostas com erro por rota e código HTTP nos últimos 15 minutos.",
+      "description": "Lista exata das rotas que retornaram erro 4xx ou 5xx nos últimos 15 minutos, com código HTTP e quantidade.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 9, "w": 12, "x": 12, "y": 6 },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
-          "min": 0,
-          "noValue": "Nenhum erro registrado",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "yellow", "value": null },
-              { "color": "orange", "value": 5 },
-              { "color": "red", "value": 20 }
+          "noValue": "Nenhum erro registrado"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Erros (15m)" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    { "color": "yellow", "value": null },
+                    { "color": "orange", "value": 5 },
+                    { "color": "red", "value": 20 }
+                  ]
+                }
+              }
             ]
           }
-        },
-        "overrides": []
+        ]
       },
       "options": {
-        "orientation": "horizontal",
-        "displayMode": "gradient",
-        "valueMode": "color",
-        "showUnfilled": true,
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": { "show": false },
+        "sortBy": [{ "displayName": "Erros (15m)", "desc": true }]
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": {
+              "http_status_code": 0,
+              "http_method": 1,
+              "http_target": 2,
+              "Value": 3
+            },
+            "renameByName": {
+              "http_status_code": "Status",
+              "http_method": "Método",
+              "http_target": "Rota",
+              "Value": "Erros (15m)"
+            }
+          }
+        }
+      ],
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "topk(10, sum by (http_method, http_target, http_status_code) (increase(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_status_code=~\"4..|5..\", http_target=~\"$rota\"}[15m])) > 0)",
-          "legendFormat": "{{http_status_code}} · {{http_method}} {{http_target}}",
+          "expr": "topk(10, round(sum by (http_method, http_target, http_status_code) (increase(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_status_code=~\"4..|5..\", http_target=~\"$rota\"}[15m])) > 0))",
+          "format": "table",
           "instant": true
         }
       ]
