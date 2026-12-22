@@ -389,11 +389,15 @@ export default function StoreMonitor() {
     setWmiScanning(true);
 
     if (isMeshCentralEnabled) {
-      fetch(`${API}/meshcentral/sync`, { method: 'POST', headers })
-        .catch(() => {})
-        .finally(() => {
-          fetchMeshDevices();
-        });
+      if (hasMeshPermission('MESHCENTRAL_CLASSIFICAR')) {
+        fetch(`${API}/meshcentral/sync`, { method: 'POST', headers })
+          .catch(() => {})
+          .finally(() => {
+            fetchMeshDevices();
+          });
+      } else {
+        fetchMeshDevices();
+      }
     }
 
     try {
@@ -427,7 +431,7 @@ export default function StoreMonitor() {
       isScanningRef.current = false;
       setWmiScanning(false);
     }
-  }, [id, token, isMeshCentralEnabled, fetchWmiData, fetchMeshDevices]);
+  }, [id, token, isMeshCentralEnabled, hasMeshPermission, fetchWmiData, fetchMeshDevices]);
 
   // ── Carrega dados estáticos (audit + scripts) ──
   const fetchAuditStatus = useCallback(() => {
