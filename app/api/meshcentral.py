@@ -903,6 +903,14 @@ async def proxy_meshcentral_http(
             headers=forward_headers,
             content=body if body else None,
         )
+    except httpx.TimeoutException as exc:
+        logger.warning("[MeshProxy HTTP] Timeout ao acessar %s: %s", upstream_url, exc)
+        record_meshcentral_operation("http_proxy", (time.perf_counter() - t0_proxy) * 1000.0, "upstream_timeout")
+        raise HTTPException(status_code=504, detail="Tempo esgotado ao comunicar com o servidor MeshCentral.") from exc
+    except httpx.HTTPError as exc:
+        logger.warning("[MeshProxy HTTP] Erro upstream ao acessar %s: %s", upstream_url, exc)
+        record_meshcentral_operation("http_proxy", (time.perf_counter() - t0_proxy) * 1000.0, "upstream_error")
+        raise HTTPException(status_code=502, detail="Falha ao comunicar com o servidor MeshCentral.") from exc
     except Exception:
         record_meshcentral_operation("http_proxy", (time.perf_counter() - t0_proxy) * 1000.0, "upstream_error")
         raise

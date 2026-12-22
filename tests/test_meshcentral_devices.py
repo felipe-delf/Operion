@@ -1692,3 +1692,37 @@ def test_sync_meshcentral_devices_skips_bulk_update_for_unchanged_devices(db_ses
     db_session.refresh(dev_changed)
     assert dev_changed.online is True
     assert dev_unchanged.synced_at.replace(tzinfo=None) > old_ts.replace(tzinfo=None)
+
+
+def test_proxy_http_retorna_502_e_504_em_falha_upstream(client, db_session, admin_token, monkeypatch):
+    import httpx
+    from app.api import meshcentral as meshcentral_api
+
+    _seed_meshcentral_enabled(db_session)
+
+    class FailingClient:
+        def __init__(self, exc):
+            self._exc = exc
+
+        async def request(self, **kwargs):
+            raise self._exc
+
+    monkeypatch.setattr(
+        meshcentral_api,
+        "_get_proxy_http_client",
+        lambda verify_ssl=True: FailingClient(httpx.ConnectError("Connection refused")),
+    )
+    res_502 = client.get(
+        f"/api/meshcentral/proxy/?gotonode=node1&viewmode=11&op_token={admin_token}"
+    )
+    assert res_502.status_code == 502
+
+    monkeypatch.setattr(
+        meshcentral_api,
+        "_get_proxy_http_client",
+        lambda verify_ssl=True: FailingClient(httpx.ReadTimeout("Timed out")),
+    )
+    res_504 = client.get(
+        f"/api/meshcentral/proxy/?gotonode=node1&viewmode=11&op_token={admin_token}"
+    )
+    assert res_504.status_code == 504
