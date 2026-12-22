@@ -2,7 +2,8 @@
   "id": null,
   "uid": "operion-observability",
   "title": "Operion — Observabilidade em Tempo Real",
-  "tags": ["operion", "opentelemetry", "fastapi", "odbc"],
+  "description": "Painel completo de monitoramento do Operion: saúde da API, ranking de gargalos, desempenho ODBC (Retaguarda/Lojas), jobs em background e traces no Tempo.",
+  "tags": ["operion", "opentelemetry", "fastapi", "odbc", "tempo"],
   "timezone": "browser",
   "refresh": "10s",
   "time": {
@@ -13,7 +14,40 @@
   "editable": true,
   "graphTooltip": 1,
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "rota",
+        "label": "Rota HTTP",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": {
+          "query": "label_values(http_server_duration_milliseconds_count{service_name=\"operion-backend\"}, http_target)",
+          "refId": "StandardVariableQuery"
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "refresh": 2,
+        "sort": 1,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+      },
+      {
+        "name": "banco",
+        "label": "Banco / Alvo ODBC",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": {
+          "query": "label_values(operion_odbc_duration_milliseconds_count{service_name=\"operion-backend\"}, db_name)",
+          "refId": "StandardVariableQuery"
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "refresh": 2,
+        "sort": 1,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+      }
+    ]
   },
   "annotations": {
     "list": [
@@ -35,34 +69,36 @@
     {
       "id": 100,
       "type": "row",
-      "title": "Visão Geral em Tempo Real",
+      "title": "1. Visão Geral e Saúde do Sistema",
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
     },
     {
       "id": 1,
       "type": "stat",
-      "title": "HTTP Ativas",
+      "title": "Requisições HTTP Ativas",
+      "description": "Quantidade de requisições HTTP sendo processadas exatamente agora pelo backend.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "decimals": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
               { "color": "green", "value": null },
-              { "color": "yellow", "value": 20 },
-              { "color": "red", "value": 50 }
+              { "color": "yellow", "value": 15 },
+              { "color": "red", "value": 40 }
             ]
           }
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "value",
+        "colorMode": "background_solid",
         "graphMode": "area",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
@@ -78,27 +114,29 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Jobs Ativos",
+      "title": "Jobs em Background Ativos",
+      "description": "Scans WMI, execuções de scripts e broadcasts rodando em threads em segundo plano.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "decimals": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "green", "value": null },
-              { "color": "yellow", "value": 5 },
-              { "color": "red", "value": 15 }
+              { "color": "blue", "value": null },
+              { "color": "yellow", "value": 10 },
+              { "color": "red", "value": 25 }
             ]
           }
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "value",
+        "colorMode": "background_solid",
         "graphMode": "area",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
@@ -114,7 +152,8 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Req/s (5m)",
+      "title": "Tráfego Médio (5m)",
+      "description": "Taxa média de requisições por segundo recebidas pela API nos últimos 5 minutos.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
       "fieldConfig": {
@@ -124,7 +163,8 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "blue", "value": null }
+              { "color": "blue", "value": null },
+              { "color": "green", "value": 0.01 }
             ]
           }
         },
@@ -133,7 +173,7 @@
       "options": {
         "colorMode": "value",
         "graphMode": "area",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
@@ -141,36 +181,37 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\"}[5m])) or vector(0)",
-          "instant": true
+          "expr": "sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\"}[5m])) or vector(0)"
         }
       ]
     },
     {
       "id": 4,
       "type": "stat",
-      "title": "Latência HTTP P95",
+      "title": "Latência HTTP P95 Geral",
+      "description": "95% das requisições respondem abaixo deste tempo. Ideal: abaixo de 300 ms; acima de 1000 ms indica gargalo.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
-          "decimals": 1,
+          "decimals": 0,
+          "noValue": "Sem tráfego",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               { "color": "green", "value": null },
-              { "color": "yellow", "value": 500 },
-              { "color": "red", "value": 2000 }
+              { "color": "yellow", "value": 300 },
+              { "color": "red", "value": 1000 }
             ]
           }
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "value",
+        "colorMode": "background_solid",
         "graphMode": "area",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
@@ -178,8 +219,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\"}[5m])))",
-          "instant": true
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\"}[5m])))"
         }
       ]
     },
@@ -187,6 +227,7 @@
       "id": 5,
       "type": "stat",
       "title": "Erros HTTP 5xx (%)",
+      "description": "Percentual de falhas internas do servidor (status 500–599) nos últimos 5 minutos.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
       "fieldConfig": {
@@ -205,9 +246,9 @@
         "overrides": []
       },
       "options": {
-        "colorMode": "value",
+        "colorMode": "background_solid",
         "graphMode": "area",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
@@ -215,8 +256,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "100 * (sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_status_code=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\"}[5m])), 0.0001)",
-          "instant": true
+          "expr": "100 * (sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_status_code=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\"}[5m])), 0.0001)"
         }
       ]
     },
@@ -224,6 +264,7 @@
       "id": 6,
       "type": "stat",
       "title": "Erros ODBC (15m)",
+      "description": "Falhas acumuladas nos últimos 15 minutos ao conectar ou executar SQL na Retaguarda, Lojas ou PDVs.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
       "fieldConfig": {
@@ -234,16 +275,17 @@
             "mode": "absolute",
             "steps": [
               { "color": "green", "value": null },
-              { "color": "red", "value": 1 }
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 10 }
             ]
           }
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "value",
+        "colorMode": "background_solid",
         "graphMode": "area",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
@@ -251,7 +293,122 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(increase(operion_odbc_errors_total{service_name=\"operion-backend\"}[15m])) or vector(0)",
+          "expr": "sum(increase(operion_odbc_errors_total{service_name=\"operion-backend\"}[15m])) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "type": "row",
+      "title": "2. Diagnóstico Rápido — Onde Estão os Gargalos e Erros?",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 }
+    },
+    {
+      "id": 18,
+      "type": "bargauge",
+      "title": "Top 10 Rotas Mais Lentas (P95 nos últimos 15m)",
+      "description": "Ranking das rotas que mais demoram para responder. Verde (< 300 ms), Amarelo (300–1000 ms), Vermelho (> 1000 ms).",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 6 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "noValue": "Sem requisições recentes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 300 },
+              { "color": "red", "value": 1000 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "topk(10, histogram_quantile(0.95, sum by (le, http_method, http_target) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\", http_target=~\"$rota\"}[15m]))))",
+          "legendFormat": "{{http_method}} {{http_target}}",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "table",
+      "title": "Rotas com Erros HTTP (4xx / 5xx nos últimos 15m)",
+      "description": "Lista exata das rotas que retornaram erro 4xx ou 5xx nos últimos 15 minutos, com código HTTP e quantidade.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 6 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "Nenhum erro registrado"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Erros (15m)" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    { "color": "yellow", "value": null },
+                    { "color": "orange", "value": 5 },
+                    { "color": "red", "value": 20 }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": { "show": false },
+        "sortBy": [{ "displayName": "Erros (15m)", "desc": true }]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": {
+              "http_status_code": 0,
+              "http_method": 1,
+              "http_target": 2,
+              "Value": 3
+            },
+            "renameByName": {
+              "http_status_code": "Status",
+              "http_method": "Método",
+              "http_target": "Rota",
+              "Value": "Erros (15m)"
+            }
+          }
+        }
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "topk(10, round(sum by (http_method, http_target, http_status_code) (increase(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_status_code=~\"4..|5..\", http_target=~\"$rota\"}[15m])) > 0))",
+          "format": "table",
           "instant": true
         }
       ]
@@ -259,37 +416,103 @@
     {
       "id": 101,
       "type": "row",
-      "title": "API HTTP (FastAPI)",
+      "title": "3. Desempenho Detalhado da API HTTP (FastAPI)",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 }
     },
     {
       "id": 7,
       "type": "timeseries",
       "title": "Latência HTTP P95 por Rota (ms)",
+      "description": "Evolução da latência P95 por endpoint ao longo do tempo. Use o filtro 'Rota HTTP' no topo para isolar uma rota.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 16 },
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "fillOpacity": 15,
-            "showPoints": "never"
-          }
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 12, "showPoints": "never" }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean", "max"], "showLegend": true }
       },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.95, sum by (le, http_method, http_target) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, http_method, http_target) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m])))",
+          "legendFormat": "{{http_method}} {{http_target}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Comparativo de Latência Geral: P50 (Mediana) vs Média vs P95",
+      "description": "Compara o tempo típico de resposta (P50) com os picos lentos (P95). Se P95 dispara enquanto P50 fica baixo, o problema é pontual em rotas específicas.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 10, "showPoints": "never" }
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "P50 (Mediana)" }, "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "Média" }, "properties": [{ "id": "color", "value": { "fixedColor": "blue", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "P95 (Cauda Lenta)" }, "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }] }
+        ]
+      },
+      "options": {
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean", "max"], "showLegend": true }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m])))",
+          "legendFormat": "P50 (Mediana)"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(http_server_duration_milliseconds_sum{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m])) / clamp_min(sum(rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m])), 0.0001)",
+          "legendFormat": "Média"
+        },
+        {
+          "refId": "C",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_duration_milliseconds_bucket{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m])))",
+          "legendFormat": "P95 (Cauda Lenta)"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Volume de Chamadas por Rota (Req/s)",
+      "description": "Mostra quais rotas estão recebendo mais requisições por segundo.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 25 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 10, "showPoints": "never" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean", "max"], "showLegend": true }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "topk(10, sum by (http_method, http_target) (rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m])))",
           "legendFormat": "{{http_method}} {{http_target}}"
         }
       ]
@@ -298,29 +521,29 @@
       "id": 8,
       "type": "timeseries",
       "title": "Taxa de Requisições por Status HTTP",
+      "description": "Distribuição das respostas entre Sucesso (2xx), Erros de Cliente/Auth (4xx) e Erros de Servidor (5xx).",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 25 },
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "fillOpacity": 15,
-            "showPoints": "never"
-          }
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 15, "showPoints": "never" }
         },
-        "overrides": []
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "^HTTP 2" }, "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }] },
+          { "matcher": { "id": "byRegexp", "options": "^HTTP 4" }, "properties": [{ "id": "color", "value": { "fixedColor": "yellow", "mode": "fixed" } }] },
+          { "matcher": { "id": "byRegexp", "options": "^HTTP 5" }, "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }] }
+        ]
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean"], "showLegend": true }
       },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (http_status_code) (rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\"}[5m]))",
+          "expr": "sum by (http_status_code) (rate(http_server_duration_milliseconds_count{service_name=\"operion-backend\", http_target=~\"$rota\"}[5m]))",
           "legendFormat": "HTTP {{http_status_code}}"
         }
       ]
@@ -328,82 +551,21 @@
     {
       "id": 102,
       "type": "row",
-      "title": "Gargalos ODBC (Retaguarda, Lojas e PDVs)",
+      "title": "4. Banco de Dados & Lojas (ODBC — Retaguarda, Lojas e PDVs)",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 }
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "Latência ODBC P95 por Operação e Banco (ms)",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 15 },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ms",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "fillOpacity": 15,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.95, sum by (le, operation, db_name) (rate(operion_odbc_duration_milliseconds_bucket{service_name=\"operion-backend\"}[5m])))",
-          "legendFormat": "{{operation}} ({{db_name}})"
-        }
-      ]
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 33 }
     },
     {
       "id": 10,
-      "type": "timeseries",
-      "title": "Operações ODBC por Segundo",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 15 },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "fillOpacity": 15,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (operation, db_name, outcome) (rate(operion_odbc_duration_milliseconds_count{service_name=\"operion-backend\"}[5m]))",
-          "legendFormat": "{{operation}} | {{db_name}} ({{outcome}})"
-        }
-      ]
-    },
-    {
-      "id": 11,
       "type": "bargauge",
       "title": "Latência Média ODBC por Operação e Banco (15m)",
+      "description": "Tempo médio de resposta de cada operação ODBC (connect, port_probe, get_store_info, execute). Use o filtro 'Banco / Alvo ODBC' no topo.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 23 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 34 },
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
-          "decimals": 1,
+          "min": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -416,80 +578,130 @@
         "overrides": []
       },
       "options": {
-        "displayMode": "gradient",
         "orientation": "horizontal",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
-        "showUnfilled": true
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (operation, db_name) (rate(operion_odbc_duration_milliseconds_sum{service_name=\"operion-backend\"}[15m])) / clamp_min(sum by (operation, db_name) (rate(operion_odbc_duration_milliseconds_count{service_name=\"operion-backend\"}[15m])), 0.0001)",
-          "legendFormat": "{{operation}} ({{db_name}})",
+          "expr": "sum by (operation, db_name) (rate(operion_odbc_duration_milliseconds_sum{service_name=\"operion-backend\", db_name=~\"$banco\"}[15m])) / clamp_min(sum by (operation, db_name) (rate(operion_odbc_duration_milliseconds_count{service_name=\"operion-backend\", db_name=~\"$banco\"}[15m])), 0.0001)",
+          "legendFormat": "{{operation}} · {{db_name}}",
           "instant": true
         }
       ]
     },
     {
-      "id": 12,
+      "id": 22,
       "type": "timeseries",
-      "title": "Erros ODBC por Tipo e Banco (5m)",
+      "title": "Latência P95 ODBC ao Longo do Tempo (ms)",
+      "description": "Mostra picos de lentidão na Retaguarda ou nos bancos das lojas/PDVs.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 23 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 34 },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "bars",
-            "fillOpacity": 70,
-            "showPoints": "never"
-          }
+          "unit": "ms",
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 12, "showPoints": "never" }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "sum"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"], "showLegend": true }
       },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (operation, db_name, error_type) (increase(operion_odbc_errors_total{service_name=\"operion-backend\"}[5m]))",
-          "legendFormat": "{{operation}} | {{db_name}} ({{error_type}})"
+          "expr": "histogram_quantile(0.95, sum by (le, operation, db_name) (rate(operion_odbc_duration_milliseconds_bucket{service_name=\"operion-backend\", db_name=~\"$banco\"}[5m])))",
+          "legendFormat": "{{operation}} · {{db_name}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Operações ODBC por Segundo (Sucesso vs Falha)",
+      "description": "Frequência de operações ODBC executadas por segundo e seu resultado.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 42 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 10, "showPoints": "never" }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean"], "showLegend": true }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (operation, db_name, outcome) (rate(operion_odbc_duration_milliseconds_count{service_name=\"operion-backend\", db_name=~\"$banco\"}[5m]))",
+          "legendFormat": "{{operation}} · {{db_name}} ({{outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Erros ODBC por Tipo e Banco (15m)",
+      "description": "Detalha timeouts, máquinas offline e erros SQL ocorridos nas conexões ODBC.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 42 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 70 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (operation, db_name, error_type) (increase(operion_odbc_errors_total{service_name=\"operion-backend\", db_name=~\"$banco\"}[15m]))",
+          "legendFormat": "{{operation}} · {{db_name}} · {{error_type}}"
         }
       ]
     },
     {
       "id": 103,
       "type": "row",
-      "title": "Jobs em Background, Scans e Broadcast",
+      "title": "5. Jobs em Background, Scans de Lojas e Broadcast",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 30 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 50 }
     },
     {
       "id": 13,
       "type": "timeseries",
       "title": "Jobs Ativos por Tipo",
+      "description": "Quantidade de tarefas em segundo plano rodando simultaneamente por categoria (pc_scan, script, broadcast, audit).",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 31 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 51 },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "stepAfter",
-            "fillOpacity": 20,
-            "showPoints": "never"
-          }
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 20 }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }
       },
       "targets": [
         {
@@ -504,23 +716,19 @@
       "id": 14,
       "type": "timeseries",
       "title": "Duração P95 dos Jobs em Background (s)",
+      "description": "Tempo que 95% das tarefas em segundo plano levam para concluir (não trava a resposta HTTP quando executadas em thread pool).",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 31 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 51 },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "fillOpacity": 15,
-            "showPoints": "never"
-          }
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 12, "showPoints": "never" }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"], "showLegend": true }
       },
       "targets": [
         {
@@ -535,23 +743,19 @@
       "id": 15,
       "type": "timeseries",
       "title": "Duração P95 de Scans de Loja (Auditoria vs Inventário)",
+      "description": "Compara o tempo dos scans de auditoria de regras SQL com o inventário dos PCs/PDVs das lojas.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 38 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 59 },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "fillOpacity": 15,
-            "showPoints": "never"
-          }
+          "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 12, "showPoints": "never" }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "tooltip": { "mode": "multi", "sort": "desc" },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"], "showLegend": true }
       },
       "targets": [
         {
@@ -566,26 +770,33 @@
       "id": 16,
       "type": "bargauge",
       "title": "Resultados por Loja em Broadcast (1h)",
+      "description": "Resumo de sucesso, erro e offline por loja nas execuções em massa (broadcast) da última hora.",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 38 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 59 },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
+          "min": 0,
+          "noValue": "Nenhum broadcast na última hora",
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "blue", "value": null }
+              { "color": "blue", "value": null },
+              { "color": "green", "value": 1 }
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "erro|falha" }, "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }] },
+          { "matcher": { "id": "byRegexp", "options": "offline" }, "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }] }
+        ]
       },
       "options": {
-        "displayMode": "gradient",
         "orientation": "horizontal",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
-        "showUnfilled": true
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
       "targets": [
         {
@@ -600,16 +811,39 @@
     {
       "id": 104,
       "type": "row",
-      "title": "Traces Recentes (Tempo)",
+      "title": "6. Rastreamento Detalhado de Requisições (Tempo)",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 45 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 67 }
+    },
+    {
+      "id": 23,
+      "type": "table",
+      "title": "Traces Lentos (> 500 ms) — Gargalos Recentes",
+      "description": "Lista automática das requisições e tarefas que levaram mais de 500 ms. Clique no Trace ID para abrir o detalhamento de cada query/chamada.",
+      "datasource": { "type": "tempo", "uid": "tempo" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 68 },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": { "show": false }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "tempo", "uid": "tempo" },
+          "queryType": "traceql",
+          "limit": 20,
+          "query": "{ resource.service.name = \"operion-backend\" && duration > 500ms }"
+        }
+      ]
     },
     {
       "id": 17,
       "type": "table",
       "title": "Últimos Traces — operion-backend",
+      "description": "Últimas 20 execuções registradas no Tempo (rápidas e lentas).",
       "datasource": { "type": "tempo", "uid": "tempo" },
-      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 46 },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 68 },
       "options": {
         "showHeader": true,
         "cellHeight": "sm",
