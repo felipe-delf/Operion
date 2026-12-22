@@ -14,6 +14,10 @@ from urllib.parse import quote, urlencode, urlparse
 import httpx
 import websocket
 
+from app.core.telemetry import get_tracer, record_meshcentral_operation, set_span_error
+
+_tracer = get_tracer("operion.meshcentral")
+
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 except ImportError:  # pragma: no cover - fallback when cryptography wheel is unavailable locally
@@ -987,165 +991,179 @@ def sync_meshcentral_devices(db, sync_users: bool = True) -> dict:
     """
     from app.models.mesh_device import MeshDeviceModel
 
-    cfg = get_meshcentral_runtime_config(db)
-    ws = None
-    meshes_by_id: dict[str, dict] = {}
-    nodes_list: list[dict] = []
+    t0 = time.perf_counter()
+    outcome = "ok"
+    with _tracer.start_as_current_span("meshcentral.sync_devices") as span:
+        try:
+            cfg = get_meshcentral_runtime_config(db)
+            ws = None
+            meshes_by_id: dict[str, dict] = {}
+            nodes_list: list[dict] = []
 
-    try:
-        ws = _open_meshcentral_ws(cfg, timeout=12.0)
-        ws.send(json.dumps({"action": "meshes"}))
-        ws.send(json.dumps({"action": "nodes"}))
-
-        got_meshes = False
-        got_nodes = False
-        for _ in range(25):
             try:
-                raw = ws.recv()
-            except (TimeoutError, socket.timeout, websocket.WebSocketTimeoutException):
-                break
-            if not raw or not isinstance(raw, str):
-                continue
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
+                ws = _open_meshcentral_ws(cfg, timeout=12.0)
+                ws.send(json.dumps({"action": "meshes"}))
+                ws.send(json.dumps({"action": "nodes"}))
 
-            action = msg.get("action")
-            if action == "meshes":
-                for m in msg.get("meshes") or []:
-                    if m.get("_id"):
-                        meshes_by_id[m["_id"]] = m
-                got_meshes = True
-            elif action == "nodes":
-                nodes_obj = msg.get("nodes") or {}
-                if isinstance(nodes_obj, dict):
-                    for mesh_id_key, mesh_nodes in nodes_obj.items():
-                        if isinstance(mesh_nodes, list):
-                            for n in mesh_nodes:
-                                if isinstance(n, dict):
-                                    if not n.get("meshid") and mesh_id_key:
-                                        n = {**n, "meshid": mesh_id_key}
-                                    nodes_list.append(n)
-                elif isinstance(nodes_obj, list):
-                    nodes_list.extend(nodes_obj)
-                got_nodes = True
+                got_meshes = False
+                got_nodes = False
+                for _ in range(25):
+                    try:
+                        raw = ws.recv()
+                    except (TimeoutError, socket.timeout, websocket.WebSocketTimeoutException):
+                        break
+                    if not raw or not isinstance(raw, str):
+                        continue
+                    try:
+                        msg = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
 
-            if got_meshes and got_nodes:
-                break
-    finally:
-        if ws is not None:
-            try:
-                ws.close()
-            except Exception:
-                pass
+                    action = msg.get("action")
+                    if action == "meshes":
+                        for m in msg.get("meshes") or []:
+                            if m.get("_id"):
+                                meshes_by_id[m["_id"]] = m
+                        got_meshes = True
+                    elif action == "nodes":
+                        nodes_obj = msg.get("nodes") or {}
+                        if isinstance(nodes_obj, dict):
+                            for mesh_id_key, mesh_nodes in nodes_obj.items():
+                                if isinstance(mesh_nodes, list):
+                                    for n in mesh_nodes:
+                                        if isinstance(n, dict):
+                                            if not n.get("meshid") and mesh_id_key:
+                                                n = {**n, "meshid": mesh_id_key}
+                                            nodes_list.append(n)
+                        elif isinstance(nodes_obj, list):
+                            nodes_list.extend(nodes_obj)
+                        got_nodes = True
 
-    now = datetime.now(timezone.utc)
-    synced_count = 0
-    matched_lojas = set()
-    seen_node_ids: set[str] = set()
-    existing_by_node_id = {
-        d.node_id: d for d in db.query(MeshDeviceModel).all()
-    }
-    updates: list[dict] = []
-    new_devices: list[MeshDeviceModel] = []
+                    if got_meshes and got_nodes:
+                        break
+            finally:
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
 
-    for node in nodes_list:
-        node_id = node.get("_id")
-        if not node_id or node_id in seen_node_ids:
-            continue
-        mesh = meshes_by_id.get(node.get("meshid"), {})
-        group_name = (mesh.get("name") or "").strip()
-        loja_id = parse_loja_id_from_group(group_name)
-        if loja_id is None:
-            continue
+            now = datetime.now(timezone.utc)
+            synced_count = 0
+            matched_lojas = set()
+            seen_node_ids: set[str] = set()
+            existing_by_node_id = {
+                d.node_id: d for d in db.query(MeshDeviceModel).all()
+            }
+            updates: list[dict] = []
+            new_devices: list[MeshDeviceModel] = []
 
-        matched_lojas.add(loja_id)
-        seen_node_ids.add(node_id)
-        name = (node.get("name") or node.get("host") or node_id).strip()
-        os_version = (node.get("osdesc") or "").strip() or None
-        ip = (node.get("ip") or node.get("host") or "").strip() or None
-        online = bool((node.get("conn") or 0) & 1)
+            for node in nodes_list:
+                node_id = node.get("_id")
+                if not node_id or node_id in seen_node_ids:
+                    continue
+                mesh = meshes_by_id.get(node.get("meshid"), {})
+                group_name = (mesh.get("name") or "").strip()
+                loja_id = parse_loja_id_from_group(group_name)
+                if loja_id is None:
+                    continue
 
-        existing = existing_by_node_id.get(node_id)
-        if existing:
-            new_tipo = classify_mesh_device(name, os_version, existing.tipo)
-            new_caixa_id = (
-                existing.caixa_id
-                if existing.caixa_id is not None
-                else extract_device_number(name)
-            )
-            new_ip = ip or existing.ip
-            new_os_version = os_version if os_version else existing.os_version
-            changed = (
-                existing.group_name != group_name
-                or existing.loja_id != loja_id
-                or existing.name != name
-                or existing.tipo != new_tipo
-                or existing.caixa_id != new_caixa_id
-                or existing.ip != new_ip
-                or bool(existing.online) != online
-                or existing.os_version != new_os_version
-            )
-            if changed:
-                updates.append(
-                    {
-                        "id": existing.id,
-                        "group_name": group_name,
-                        "loja_id": loja_id,
-                        "name": name,
-                        "tipo": new_tipo,
-                        "caixa_id": new_caixa_id,
-                        "ip": new_ip,
-                        "online": online,
-                        "last_seen": now if online else existing.last_seen,
-                        "synced_at": now,
-                        "os_version": new_os_version,
-                    }
+                matched_lojas.add(loja_id)
+                seen_node_ids.add(node_id)
+                name = (node.get("name") or node.get("host") or node_id).strip()
+                os_version = (node.get("osdesc") or "").strip() or None
+                ip = (node.get("ip") or node.get("host") or "").strip() or None
+                online = bool((node.get("conn") or 0) & 1)
+
+                existing = existing_by_node_id.get(node_id)
+                if existing:
+                    new_tipo = classify_mesh_device(name, os_version, existing.tipo)
+                    new_caixa_id = (
+                        existing.caixa_id
+                        if existing.caixa_id is not None
+                        else extract_device_number(name)
+                    )
+                    new_ip = ip or existing.ip
+                    new_os_version = os_version if os_version else existing.os_version
+                    changed = (
+                        existing.group_name != group_name
+                        or existing.loja_id != loja_id
+                        or existing.name != name
+                        or existing.tipo != new_tipo
+                        or existing.caixa_id != new_caixa_id
+                        or existing.ip != new_ip
+                        or bool(existing.online) != online
+                        or existing.os_version != new_os_version
+                    )
+                    if changed:
+                        updates.append(
+                            {
+                                "id": existing.id,
+                                "group_name": group_name,
+                                "loja_id": loja_id,
+                                "name": name,
+                                "tipo": new_tipo,
+                                "caixa_id": new_caixa_id,
+                                "ip": new_ip,
+                                "online": online,
+                                "last_seen": now if online else existing.last_seen,
+                                "synced_at": now,
+                                "os_version": new_os_version,
+                            }
+                        )
+                else:
+                    device = MeshDeviceModel(
+                        node_id=node_id,
+                        group_name=group_name,
+                        loja_id=loja_id,
+                        name=name,
+                        tipo=classify_mesh_device(name, os_version),
+                        caixa_id=extract_device_number(name),
+                        ip=ip,
+                        online=online,
+                        last_seen=now if online else None,
+                        synced_at=now,
+                        os_version=os_version,
+                    )
+                    new_devices.append(device)
+                    existing_by_node_id[node_id] = device
+                synced_count += 1
+
+            if updates:
+                db.bulk_update_mappings(MeshDeviceModel, updates)
+            if new_devices:
+                db.add_all(new_devices)
+
+            if got_nodes and seen_node_ids:
+                db.query(MeshDeviceModel).filter(
+                    ~MeshDeviceModel.node_id.in_(seen_node_ids)
+                ).delete(synchronize_session=False)
+                db.query(MeshDeviceModel).update({"synced_at": now}, synchronize_session=False)
+                db.query(MeshDeviceModel).filter(MeshDeviceModel.online.is_(True)).update(
+                    {"last_seen": now}, synchronize_session=False
                 )
-        else:
-            device = MeshDeviceModel(
-                node_id=node_id,
-                group_name=group_name,
-                loja_id=loja_id,
-                name=name,
-                tipo=classify_mesh_device(name, os_version),
-                caixa_id=extract_device_number(name),
-                ip=ip,
-                online=online,
-                last_seen=now if online else None,
-                synced_at=now,
-                os_version=os_version,
-            )
-            new_devices.append(device)
-            existing_by_node_id[node_id] = device
-        synced_count += 1
 
-    if updates:
-        db.bulk_update_mappings(MeshDeviceModel, updates)
-    if new_devices:
-        db.add_all(new_devices)
+            db.commit()
 
-    if got_nodes and seen_node_ids:
-        db.query(MeshDeviceModel).filter(
-            ~MeshDeviceModel.node_id.in_(seen_node_ids)
-        ).delete(synchronize_session=False)
-        db.query(MeshDeviceModel).update({"synced_at": now}, synchronize_session=False)
-        db.query(MeshDeviceModel).filter(MeshDeviceModel.online.is_(True)).update(
-            {"last_seen": now}, synchronize_session=False
-        )
+            synced_users = 0
+            if sync_users and meshes_by_id:
+                synced_users = sync_meshcentral_user_memberships(db, cfg=cfg, meshes_list=list(meshes_by_id.values()))
 
-    db.commit()
-
-    synced_users = 0
-    if sync_users and meshes_by_id:
-        synced_users = sync_meshcentral_user_memberships(db, cfg=cfg, meshes_list=list(meshes_by_id.values()))
-
-    return {
-        "synced_devices": synced_count,
-        "lojas_count": len(matched_lojas),
-        "synced_users": synced_users,
-    }
+            span.set_attribute("meshcentral.synced_devices", synced_count)
+            span.set_attribute("meshcentral.updated_devices", len(updates))
+            span.set_attribute("meshcentral.new_devices", len(new_devices))
+            span.set_attribute("meshcentral.lojas_count", len(matched_lojas))
+            return {
+                "synced_devices": synced_count,
+                "lojas_count": len(matched_lojas),
+                "synced_users": synced_users,
+            }
+        except Exception as exc:
+            outcome = "error"
+            set_span_error(span, exc)
+            raise
+        finally:
+            record_meshcentral_operation("sync_devices", (time.perf_counter() - t0) * 1000.0, outcome)
 
 
 def sync_meshcentral_user_memberships(
@@ -1157,47 +1175,60 @@ def sync_meshcentral_user_memberships(
     from app.core.security import get_user_effective_permissions
     from app.models.user import UserModel
 
-    cfg = cfg or get_meshcentral_runtime_config(db)
-    active_mesh_users = (
-        db.query(UserModel)
-        .filter(
-            UserModel.ativo.is_(True),
-            UserModel.meshcentral_username.isnot(None),
-        )
-        .all()
-    )
-    users_to_sync = []
-    for u in active_mesh_users:
-        perms = get_user_effective_permissions(
-            {"id": u.id, "role": u.role, "permissions": ""},
-            db,
-        )
-        rights = meshcentral_rights_for_permissions(perms)
-        if rights:
-            users_to_sync.append((u.meshcentral_username.strip().lower(), rights))
+    t0 = time.perf_counter()
+    outcome = "ok"
+    with _tracer.start_as_current_span("meshcentral.sync_users") as span:
+        try:
+            cfg = cfg or get_meshcentral_runtime_config(db)
+            active_mesh_users = (
+                db.query(UserModel)
+                .filter(
+                    UserModel.ativo.is_(True),
+                    UserModel.meshcentral_username.isnot(None),
+                )
+                .all()
+            )
+            users_to_sync = []
+            for u in active_mesh_users:
+                perms = get_user_effective_permissions(
+                    {"id": u.id, "role": u.role, "permissions": ""},
+                    db,
+                )
+                rights = meshcentral_rights_for_permissions(perms)
+                if rights:
+                    users_to_sync.append((u.meshcentral_username.strip().lower(), rights))
 
-    if not users_to_sync:
-        return 0
+            if not users_to_sync:
+                span.set_attribute("meshcentral.synced_users", 0)
+                return 0
 
-    synced_users = 0
-    ws = None
-    try:
-        ws = _open_meshcentral_ws(cfg, timeout=12.0)
-        if meshes_list is None:
-            meshes_resp = _meshcentral_request(ws, {"action": "meshes"}, "meshes")
-            meshes_list = [m for m in (meshes_resp.get("meshes") or []) if m.get("_id")]
-        if not meshes_list:
-            return 0
-        for mesh_username, rights in users_to_sync:
-            _sync_user_store_memberships(ws, cfg, mesh_username, rights, meshes_list)
-            synced_users += 1
-    finally:
-        if ws is not None:
+            synced_users = 0
+            ws = None
             try:
-                ws.close()
-            except Exception:
-                pass
-    return synced_users
+                ws = _open_meshcentral_ws(cfg, timeout=12.0)
+                if meshes_list is None:
+                    meshes_resp = _meshcentral_request(ws, {"action": "meshes"}, "meshes")
+                    meshes_list = [m for m in (meshes_resp.get("meshes") or []) if m.get("_id")]
+                if not meshes_list:
+                    span.set_attribute("meshcentral.synced_users", 0)
+                    return 0
+                for mesh_username, rights in users_to_sync:
+                    _sync_user_store_memberships(ws, cfg, mesh_username, rights, meshes_list)
+                    synced_users += 1
+            finally:
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+            span.set_attribute("meshcentral.synced_users", synced_users)
+            return synced_users
+        except Exception as exc:
+            outcome = "error"
+            set_span_error(span, exc)
+            raise
+        finally:
+            record_meshcentral_operation("sync_users", (time.perf_counter() - t0) * 1000.0, outcome)
 
 
 def run_meshcentral_console_command(

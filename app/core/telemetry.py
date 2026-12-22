@@ -412,3 +412,46 @@ def record_store_scan_duration(scan_type: str, duration_s: float) -> None:
         description="Duração de scans paralelos de loja (auditoria ou inventário)",
     )
     hist.record(max(0.0, float(duration_s)), {"scan_type": scan_type})
+
+
+def record_meshcentral_operation(operation: str, duration_ms: float, outcome: str) -> None:
+    """Registra duração (ms) e falhas de operações MeshCentral (sync, proxy, sessões e ações)."""
+    meter = get_meter("operion")
+    duration_hist = meter.create_histogram(
+        "operion.meshcentral.duration",
+        unit="ms",
+        description="Duração de operações e chamadas ao MeshCentral",
+    )
+    duration_hist.record(
+        max(0.0, float(duration_ms)),
+        {"operation": operation, "outcome": outcome},
+    )
+    if outcome != "ok":
+        err_counter = meter.create_counter(
+            "operion.meshcentral.errors",
+            unit="1",
+            description="Contagem de erros em operações MeshCentral",
+        )
+        err_counter.add(1, {"operation": operation, "error_type": outcome})
+
+
+def change_meshcentral_ws_active(endpoint: str, delta: int) -> None:
+    """Atualiza o contador de túneis WebSocket ativos com o MeshCentral."""
+    meter = get_meter("operion")
+    active_counter = meter.create_up_down_counter(
+        "operion.meshcentral.ws.active",
+        unit="1",
+        description="Quantidade de conexões WebSocket ativas no proxy MeshCentral",
+    )
+    active_counter.add(delta, {"endpoint": endpoint})
+
+
+def record_meshcentral_proxy_cache(result: str) -> None:
+    """Registra hit/miss no cache em memória de assets estáticos do proxy MeshCentral."""
+    meter = get_meter("operion")
+    counter = meter.create_counter(
+        "operion.meshcentral.proxy.cache",
+        unit="1",
+        description="Hits e misses do cache estático do proxy MeshCentral",
+    )
+    counter.add(1, {"result": result})

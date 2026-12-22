@@ -500,6 +500,21 @@ def test_meshcentral_sync_cooldown_and_force(client, admin_token, monkeypatch):
         meshcentral_api.reset_meshcentral_sync_cooldown()
 
 
+def test_meshcentral_telemetry_helpers_record_without_errors():
+    from app.core.telemetry import (
+        change_meshcentral_ws_active,
+        record_meshcentral_operation,
+        record_meshcentral_proxy_cache,
+    )
+
+    record_meshcentral_operation("sync_devices", 123.4, "ok")
+    record_meshcentral_operation("http_proxy", 50.0, "http_5xx")
+    change_meshcentral_ws_active("mstscrelay.ashx", 1)
+    change_meshcentral_ws_active("mstscrelay.ashx", -1)
+    record_meshcentral_proxy_cache("hit")
+    record_meshcentral_proxy_cache("miss")
+
+
 def test_agent_scan_dispatches_via_thread_pool(client, admin_token, monkeypatch):
     from app.api import agent as agent_api
 
@@ -553,3 +568,18 @@ def test_meshcentral_sync_dispatches_users_via_thread_pool(client, admin_token, 
         assert dispatched[0][1] is meshcentral_api._sync_meshcentral_users_background
     finally:
         meshcentral_api.reset_meshcentral_sync_cooldown()
+
+
+def test_meshcentral_telemetry_helpers_record_without_errors():
+    from app.core.telemetry import (
+        change_meshcentral_ws_active,
+        record_meshcentral_operation,
+        record_meshcentral_proxy_cache,
+    )
+
+    record_meshcentral_operation("sync_devices", 123.4, "ok")
+    record_meshcentral_operation("http_proxy", 50.0, "http_5xx")
+    change_meshcentral_ws_active("mstscrelay.ashx", 1)
+    change_meshcentral_ws_active("mstscrelay.ashx", -1)
+    record_meshcentral_proxy_cache("hit")
+    record_meshcentral_proxy_cache("miss")
