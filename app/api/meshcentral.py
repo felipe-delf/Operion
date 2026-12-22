@@ -22,7 +22,14 @@ from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.telemetry import submit_with_context
+from app.core.telemetry import (
+    change_meshcentral_ws_active,
+    get_tracer,
+    record_meshcentral_operation,
+    record_meshcentral_proxy_cache,
+    set_span_error,
+    submit_with_context,
+)
 from app.core.security import (
     ALGORITHM,
     MESHCENTRAL_PERMISSION_KEYS,
@@ -853,9 +860,12 @@ async def proxy_meshcentral_http(
 
     cacheable_static = _is_cacheable_static_asset(request.method, clean_path, request.query_params)
     cache_key = (upstream_url, base_path)
+    t0_proxy = time.perf_counter()
     if cacheable_static:
         cached = _get_cached_static_asset(cache_key)
         if cached is not None:
+            record_meshcentral_proxy_cache("hit")
+            record_meshcentral_operation("http_proxy", (time.perf_counter() - t0_proxy) * 1000.0, "ok")
             cached_content, cached_headers, cached_media_type = cached
             return Response(
                 content=cached_content,
@@ -863,6 +873,7 @@ async def proxy_meshcentral_http(
                 headers=cached_headers,
                 media_type=cached_media_type,
             )
+        record_meshcentral_proxy_cache("miss")
 
     user_cfg = None
     if not (cfg.get("login_token_key") or "").strip():
@@ -885,12 +896,22 @@ async def proxy_meshcentral_http(
 
     body = await request.body()
     client = _get_proxy_http_client(cfg.get("verify_ssl", True))
-    upstream_resp = await client.request(
-        method=request.method,
-        url=upstream_url,
-        headers=forward_headers,
-        content=body if body else None,
+    try:
+        upstream_resp = await client.request(
+            method=request.method,
+            url=upstream_url,
+            headers=forward_headers,
+            content=body if body else None,
+        )
+    except Exception:
+        record_meshcentral_operation("http_proxy", (time.perf_counter() - t0_proxy) * 1000.0, "upstream_error")
+        raise
+    proxy_outcome = (
+        "http_5xx"
+        if upstream_resp.status_code >= 500
+        else ("http_4xx" if upstream_resp.status_code >= 400 else "ok")
     )
+    record_meshcentral_operation("http_proxy", (time.perf_counter() - t0_proxy) * 1000.0, proxy_outcome)
 
     excluded = {
         "x-frame-options",
@@ -1002,50 +1023,60 @@ async def relay_meshcentral_websocket(ws_client: WebSocket, path: str, db: Sessi
             extra_headers["x-meshauth"] = meshauth
 
     await ws_client.accept()
+    change_meshcentral_ws_active(clean_path, 1)
+    ws_t0 = time.perf_counter()
+    ws_outcome = "ok"
+    ws_tracer = get_tracer("operion.meshcentral")
 
     try:
-        async with websockets.connect(
-            upstream_ws_url,
-            ssl=ssl_ctx,
-            additional_headers=extra_headers,
-            max_size=None,
-            compression=None,
-            open_timeout=10.0,
-        ) as ws_upstream:
-            async def client_to_upstream():
-                try:
-                    while True:
-                        msg = await ws_client.receive()
-                        if msg["type"] == "websocket.disconnect":
-                            break
-                        if msg.get("text") is not None:
-                            await ws_upstream.send(msg["text"])
-                        elif msg.get("bytes") is not None:
-                            await ws_upstream.send(msg["bytes"])
-                except WebSocketDisconnect:
-                    pass
+        with ws_tracer.start_as_current_span("meshcentral.ws_relay") as ws_span:
+            ws_span.set_attribute("meshcentral.ws_endpoint", clean_path)
+            async with websockets.connect(
+                upstream_ws_url,
+                ssl=ssl_ctx,
+                additional_headers=extra_headers,
+                max_size=None,
+                compression=None,
+                open_timeout=10.0,
+            ) as ws_upstream:
+                async def client_to_upstream():
+                    try:
+                        while True:
+                            msg = await ws_client.receive()
+                            if msg["type"] == "websocket.disconnect":
+                                break
+                            if msg.get("text") is not None:
+                                await ws_upstream.send(msg["text"])
+                            elif msg.get("bytes") is not None:
+                                await ws_upstream.send(msg["bytes"])
+                    except WebSocketDisconnect:
+                        pass
 
-            async def upstream_to_client():
-                try:
-                    async for data in ws_upstream:
-                        if isinstance(data, bytes):
-                            await ws_client.send_bytes(data)
-                        else:
-                            await ws_client.send_text(data)
-                except Exception:
-                    pass
+                async def upstream_to_client():
+                    try:
+                        async for data in ws_upstream:
+                            if isinstance(data, bytes):
+                                await ws_client.send_bytes(data)
+                            else:
+                                await ws_client.send_text(data)
+                    except Exception:
+                        pass
 
-            t1 = asyncio.create_task(client_to_upstream())
-            t2 = asyncio.create_task(upstream_to_client())
-            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
+                t1 = asyncio.create_task(client_to_upstream())
+                t2 = asyncio.create_task(upstream_to_client())
+                done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
     except Exception as exc:
+        ws_outcome = "error"
         logger.exception("[MeshProxy WS] Falha ao conectar em %s: %s", upstream_ws_url, exc)
         try:
             await ws_client.close(code=1011)
         except Exception:
             pass
+    finally:
+        change_meshcentral_ws_active(clean_path, -1)
+        record_meshcentral_operation("ws_relay", (time.perf_counter() - ws_t0) * 1000.0, ws_outcome)
 
 
 @router.websocket("/meshcentral/proxy/{path:path}")
